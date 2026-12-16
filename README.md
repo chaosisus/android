@@ -1,0 +1,44 @@
+# chaos is...us for Android
+
+Browse bands and records from [chaos is...us](https://chaosis.us), stream a release, or bookmark it for offline listening. The app comes with a catalogue and checks for updates when you open it.
+
+If you’re switching from a debug build to a signed release, export your bookmarks from Saved before uninstalling the old app. Import them from Saved after installing the release. You’ll need to download offline audio again.
+
+## Build a local APK
+
+Use JDK 17, Android SDK 35 and Hugo 0.164.0. Set `ANDROID_HOME` to your SDK directory and put `hugo` on your `PATH`.
+
+Run these commands from the Android repository. If you already have the site checked out alongside it, skip the clone.
+
+```sh
+git clone https://codeberg.org/chaosis/site.git ../site
+./gradlew assembleDebug
+```
+
+Gradle runs Hugo against `../site` to generate the catalogue and bundles the site’s About page and font licenses. It downloads the pinned yt-dlp release and checks its SHA-256 digest. To rebuild with the same catalogue, use the same site commit.
+
+The build produces an ARM64 APK for Android 8 or later at `build/outputs/apk/debug/chaos-is-us-debug.apk`.
+
+## Release signing
+
+`./gradlew assembleRelease` builds an unsigned APK. To sign locally, run `./gradlew assembleRelease -PsignRelease`. Gradle reads the PKCS#12 keystore `release.p12` (alias `chaos`) and its single-line `password` file from `~/.config/chaosis/android-release/`. Keep both files private and back them up securely. Updates require the same signing key.
+
+## Tests
+
+Run the catalogue and search tests on the JVM with JDK 17.
+
+```sh
+./gradlew testReleaseUnitTest
+```
+
+With an Android device or emulator connected, run the playback, UI, download and storage tests.
+
+```sh
+./gradlew connectedQaAndroidTest
+```
+
+The QA build uses a separate application ID and disables automatic catalogue refresh. The tests reset QA preferences and use local HTTP responses and generated WAV tracks. They exercise Media3 playback and simulated failures. Live provider availability and YouTube extraction require separate checks.
+
+## License
+
+The Android app source code is licensed under the GNU General Public License version 3 only (GPL-3.0-only). See [LICENSE](LICENSE). Third-party libraries, fonts and catalogue content retain their own licenses.

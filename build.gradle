@@ -1,0 +1,113 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+def signRelease = providers.gradleProperty('signRelease').isPresent()
+android {
+    signingConfigs {
+        if (signRelease) {
+            release {
+                def dir = new File(System.getProperty('user.home'), '.config/chaosis/android-release')
+                storeFile = new File(dir, 'release.p12')
+                storePassword = new File(dir, 'password').text.trim()
+                keyAlias = 'chaos'
+                keyPassword = storePassword
+            }
+        }
+    }
+    namespace 'us.chaosis.music'
+    buildFeatures { compose true }
+    compileSdk 35
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17; coreLibraryDesugaringEnabled true }
+    kotlinOptions { jvmTarget = "17" }
+    defaultConfig {
+        applicationId 'us.chaosis.music'
+        minSdk 26
+        targetSdk 34
+        versionCode 6
+        versionName '0.6'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        resValue 'string', 'catalogue_url', 'https://chaosis.us/app.json'
+        // Phones are arm64; the x86_64 emulator runs it through its ARM translation.
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging { jniLibs.useLegacyPackaging = true }
+    // Shrink debug builds too: unshrunk Compose icons make a 50 MB dex, which GrapheneOS compiles ahead of time on install.
+    buildTypes {
+        qa {
+            initWith debug
+            applicationIdSuffix '.qa'
+            debuggable true
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+            resValue 'string', 'catalogue_url', ''
+        }
+        debug { minifyEnabled true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro' }
+        release {
+            minifyEnabled true
+            if (signRelease) signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    testBuildType 'qa'
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/native')
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20231013'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4:1.7.8'
+    androidTestImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.compose.material3:material3:1.3.2'
+    implementation 'androidx.compose.material:material-icons-extended:1.7.8'
+    implementation 'androidx.palette:palette-ktx:1.0.0'
+    implementation 'io.coil-kt:coil-compose:2.7.0'
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-session:1.6.1'
+    implementation 'org.jsoup:jsoup:1.18.3'
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    // Resolves YouTube streams in-process; yt-dlp stays as the fallback and for downloads.
+    implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
+}
+def siteDir = file('../site')
+def siteOutput = layout.buildDirectory.dir('generated/catalogue/web')
+tasks.register('catalogue', Exec) {
+    inputs.files fileTree(siteDir) { include 'assets/**', 'content/**', 'data/**', 'layouts/**', 'static/**', 'hugo.toml' }
+    outputs.dir siteOutput
+    def localHugo = file('../.tools/hugo-0.164.0/hugo')
+    commandLine localHugo.exists() ? localHugo : 'hugo', '--environment', 'android', '--source', siteDir, '--destination', siteOutput.get().asFile, '--cleanDestinationDir', '--quiet'
+}
+tasks.register('nativeCatalogue', Sync) {
+    dependsOn 'catalogue'
+    from(siteOutput) { include 'app.json' }
+    from(new File(siteDir, 'content/about.md'))
+    from(new File(siteDir, 'static/fonts')) { include '*.txt' }
+    into layout.buildDirectory.dir('generated/native')
+}
+tasks.named('preBuild').configure { dependsOn 'nativeCatalogue' }
+
+// The Android runtime and the much more frequently updated extractor have separate releases.
+def extractorVersion = '2026.11.23'
+def extractorSha = 'e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256'
+def extractorRes = layout.buildDirectory.dir('generated/extractor')
+android.sourceSets.main.res.srcDir extractorRes
+tasks.register('bundleExtractor') {
+    inputs.property 'version', extractorVersion
+    inputs.property 'sha256', extractorSha
+    def target = extractorRes.map { it.file('raw/ytdlp') }
+    outputs.file target
+    doLast {
+        def file = target.get().asFile
+        file.parentFile.mkdirs()
+        def bytes = new URI("https://github.com/yt-dlp/yt-dlp/releases/download/${extractorVersion}/yt-dlp").toURL().bytes
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
+        if (digest != extractorSha) throw new GradleException('Extractor checksum mismatch')
+        file.bytes = bytes
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'bundleExtractor' }

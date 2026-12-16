@@ -1,0 +1,202 @@
+package us.chaosis.music
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.media3.common.Player
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import java.io.File
+
+class PlaybackTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private lateinit var fixture: Fixture
+    private lateinit var scenario: ActivityScenario<CatalogueActivity>
+    private lateinit var app: CatalogueActivity
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val alpha get() = app.lookup.getValue("Alpha")
+    private val beta get() = app.lookup.getValue("Beta")
+    private val first get() = alpha.records.first()
+    private val third get() = beta.records.first()
+
+    @Before fun start() {
+        check(context.packageName.endsWith(".qa"))
+        fixture = Fixture()
+        context.getSharedPreferences("native-catalogue", 0).edit().clear().commit()
+        context.getSharedPreferences("downloads", 0).edit().clear().commit()
+        File(context.filesDir, "app.json").writeText(fixture.catalogue.toString())
+        scenario = ActivityScenario.launch(CatalogueActivity::class.java)
+        scenario.onActivity { app = it }
+        await { app.player != null && app.bands.size == 5 }
+    }
+
+    @After fun finish() {
+        if (::scenario.isInitialized) {
+            scenario.onActivity { it.closePlayer() }
+            scenario.close()
+        }
+        if (::fixture.isInitialized) fixture.server.shutdown()
+    }
+
+    private fun await(condition: () -> Boolean) = ui.waitUntil(10000) { ui.runOnUiThread(condition) }
+    private fun playing(title: String) = await {
+        val player = app.player!!
+        player.isPlaying && player.currentPosition > 0 &&
+            player.mediaMetadata.title.toString() == title && player.currentMediaItem?.mediaId == app.release?.key
+    }
+
+    @Test fun replacingPlayingQueueCannotStartTheFollowingBand() {
+        ui.runOnIdle { app.play(alpha, first, false) }
+        playing("First")
+        ui.runOnIdle { app.playRecord(listOf(beta to third, alpha to alpha.records.last()), 0) }
+        playing("Third")
+        await { app.player!!.currentPosition > 1500 }
+        ui.runOnIdle {
+            assertEquals("Third", app.player!!.mediaMetadata.title)
+            assertEquals("Third", app.release!!.title)
+            assertEquals("Second", app.upNext()!!.second.getString("title"))
+            assertEquals(4, fixture.server.requestCount) // Two album pages and two audio files.
+            assertFalse(Library.saved(app, app.release!!))
+            app.closePlayer()
+        }
+        await { app.player!!.mediaItemCount == 0 }
+        ui.runOnIdle { assertNull(app.release); assertNull(app.upNext()) }
+    }
+
+    @Test fun cancelledSlowSelectionCannotTakeOverPlayer() {
+        val slow = JSONObject(first.toString())
+        slow.getJSONObject("listen").put("url", fixture.server.url("/Slow").toString())
+        ui.runOnIdle { app.play(alpha, slow, false) }
+        await { fixture.server.requestCount > 0 }
+        ui.runOnIdle { app.play(beta, third, false) }
+        playing("Third")
+        await { app.player!!.currentPosition > 1800 }
+        ui.runOnIdle { assertEquals("Third", app.player!!.mediaMetadata.title) }
+    }
+
+    @Test fun naturalEndAdvancesOnceAndStopsAtEndOfRow() {
+        ui.runOnIdle { app.playRecord(listOf(alpha to first, beta to third), 0) }
+        playing("First")
+        ui.runOnIdle { app.player!!.seekTo(14800) }
+        playing("Third")
+        ui.runOnIdle {
+            assertNull(app.upNext())
+            app.player!!.seekTo(14800)
+        }
+        await { app.player!!.playbackState == Player.STATE_ENDED }
+        ui.runOnIdle { assertEquals("Third", app.release!!.title) }
+    }
+
+    @Test fun bandOrderFinishesBandThenSkipsUnplayableBands() {
+        ui.runOnIdle { app.play(alpha, first, false, bandOrder = listOf(alpha, app.lookup.getValue("Empty"), beta)) }
+        playing("First")
+        ui.runOnIdle { app.skip(1) }
+        playing("Second")
+        ui.runOnIdle { app.playNext() }
+        playing("Third")
+        ui.runOnIdle { assertNull(app.upNext()) }
+    }
+
+    @Test fun repeatAndTrackNavigationStayInTheAlbum() {
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())
+        ui.runOnIdle { app.playRecord(listOf(alpha to multi, beta to third), 0) }
+        playing("Multi")
+        ui.runOnIdle { app.skip(1) }
+        playing("Last")
+        ui.runOnIdle {
+            app.player!!.repeatMode = Player.REPEAT_MODE_ALL
+            app.player!!.seekTo(14800)
+        }
+        playing("Multi")
+        ui.runOnIdle { app.player!!.repeatMode = Player.REPEAT_MODE_OFF }
+    }
+
+    @Test fun failureWaitsForRetryInsteadOfStartingAnotherAlbum() {
+        fixture.fail = true
+        ui.runOnIdle { app.playRecord(listOf(alpha to first, beta to third), 0) }
+        await { app.notice.isNotEmpty() && !app.resolving }
+        ui.runOnIdle {
+            assertFalse(app.player!!.isPlaying)
+            assertEquals("First", app.release!!.title)
+            fixture.fail = false
+            app.togglePlayback()
+        }
+        playing("First")
+        ui.runOnIdle { assertEquals(beta, app.upNext()!!.first) }
+    }
+
+    @Test fun recordsDiscoverOpensFullPlayerWithTheSelectedRecord() {
+        ui.onNodeWithText("records").performClick()
+        ui.onNode(hasText("discover") and !hasContentDescription("discover")).performClick()
+        ui.onNodeWithContentDescription("minimize player").assertIsDisplayed()
+        await { app.player!!.isPlaying }
+        ui.runOnIdle { assertEquals(app.release!!.title, app.player!!.mediaMetadata.albumTitle) }
+    }
+
+    @Test fun bookmarkSurvivesRecreationAndPlaysOffline() {
+        val release = app.releaseFor(alpha, first, false)!!
+        ui.runOnIdle { app.star(alpha, first) }
+        await { Library.isKept(app, release.key) && !DownloadService.saving(release.key) }
+        scenario.recreate()
+        scenario.onActivity { app = it }
+        await { app.bands.size == 5 && app.player != null }
+        fixture.fail = true
+        val requests = fixture.server.requestCount
+        ui.runOnIdle {
+            assertTrue(app.stars.containsKey("First"))
+            app.play(alpha, first, false)
+        }
+        playing("First")
+        assertEquals(requests, fixture.server.requestCount)
+        ui.runOnIdle { app.closePlayer(); app.star(alpha, first) }
+        await { Library.isCached(app, release.key) && !Library.isKept(app, release.key) }
+    }
+
+    @Test fun searchAndGridToggleKeepMatchingBand() {
+        ui.onNodeWithContentDescription("search").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("Third")
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Alpha").fetchSemanticsNodes().isEmpty() && ui.onAllNodesWithText("Beta").fetchSemanticsNodes().size == 1 }
+        ui.onNodeWithText("Beta").assertIsDisplayed()
+        ui.onNodeWithContentDescription("toggle layout").performClick()
+        ui.onNodeWithText("Beta").performClick()
+        ui.onNodeWithText("Third").assertExists()
+    }
+
+    @Test fun closeWhileLoadingLeavesNoPlaybackOrHistoryFromAnotherBand() {
+        val slow = JSONObject(first.toString())
+        slow.getJSONObject("listen").put("url", fixture.server.url("/Slow").toString())
+        ui.runOnIdle { app.playRecord(listOf(alpha to slow, beta to third), 0) }
+        await { fixture.server.requestCount > 0 }
+        ui.runOnIdle { app.closePlayer() }
+        // Wait beyond the delayed server response to catch a late queue replacement.
+        Thread.sleep(1500)
+        ui.runOnIdle {
+            assertNull(app.release)
+            assertFalse(app.player!!.isPlaying)
+            assertEquals(0, app.player!!.mediaItemCount)
+            assertEquals(listOf("Alpha"), app.history.toList())
+        }
+    }
+
+    @Test fun chaptersUseTimestampsAndSkipWithinOneFile() {
+        val row = JSONObject(first.toString())
+        row.getJSONObject("listen").put("tracks", org.json.JSONArray("""[{"t":"Intro","s":0},{"t":"Outro","s":7}]"""))
+        ui.runOnIdle { app.play(alpha, row, false) }
+        playing("First")
+        ui.runOnIdle {
+            assertEquals(listOf("Intro", "Outro"), app.trackTitles())
+            assertEquals(0, app.trackIndex(6999))
+            assertEquals(1, app.trackIndex(7000))
+            app.skip(1)
+        }
+        await { app.player!!.currentPosition >= 7000 }
+        ui.runOnIdle { assertEquals("First", app.release!!.title) }
+    }
+
+    @Test fun sameScenePrioritizesCityThenClosestYearInCountry() {
+        assertEquals(listOf("Empty", "Gamma", "Beta", "Delta"), alpha.neighbours.map { it.slug })
+    }
+}

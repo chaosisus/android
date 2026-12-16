@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+
+# Local signing credentials
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
