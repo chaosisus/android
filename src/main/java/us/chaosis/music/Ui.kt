@@ -73,13 +73,6 @@ fun Modifier.shimmer(): Modifier = composed {
     drawBehind { drawRect(Brush.linearGradient(shimmerColors, Offset(x.value, 0f), Offset(x.value + 500f, 300f))) }
 }
 
-/** Slugs with a thumbnail bundled in the APK; listed once, off the main thread, when the catalogue loads. */
-object Bundled {
-    @Volatile private var slugs: Set<String>? = null
-    fun load(context: android.content.Context): Set<String> = slugs ?: context.assets.list("thumbnails").orEmpty().toSet().also { slugs = it }
-    fun has(context: android.content.Context, slug: String) = "$slug.jpg" in load(context)
-}
-
 @Composable fun Picture(urls: List<String>, modifier: Modifier, gray: Boolean = false, fallback: String = "") {
     val candidates = remember(urls) { urls.filter { it.isNotBlank() }.distinct() }
     var attempt by remember(candidates) { mutableIntStateOf(0) }
@@ -102,10 +95,9 @@ object Bundled {
 }
 
 @Composable fun BandPhoto(b: Band, modifier: Modifier, px: Int = 300, gray: Boolean = true) {
-    val context = LocalContext.current
-    val urls = remember(b.slug, px) {
-        listOfNotNull("file:///android_asset/thumbnails/${b.slug}.jpg".takeIf { px <= 400 && Bundled.has(context, b.slug) },
-            Images.sized(if (px <= 400) b.thumbnail else b.photo.orEmpty().ifEmpty { b.thumbnail }, px), b.thumbnail, b.photo)
+    val urls = remember(b.thumbnail, b.photo, px) {
+        val source = if (px <= 400) b.thumbnail else b.photo.orEmpty().ifEmpty { b.thumbnail }
+        listOfNotNull(Images.sized(source, px), b.thumbnail, b.photo)
     }
     Picture(urls, modifier, gray, b.name)
 }

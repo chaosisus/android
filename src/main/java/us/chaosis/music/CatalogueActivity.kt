@@ -263,7 +263,6 @@ class CatalogueActivity : ComponentActivity() {
                         } }
                         migrate()
                         relate(list)
-                        Bundled.load(this@CatalogueActivity)
                     }
             }
     }
