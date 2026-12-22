@@ -1,0 +1,62 @@
+name: Build Android
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: android
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: chaosisus/site
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install build dependencies
+        env:
+          HUGO_VERSION: 0.164.0
+        run: |
+          if [[ ! -d "$ANDROID_HOME/platforms/android-35" || ! -d "$ANDROID_HOME/build-tools/35.0.0" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gohugoio/hugo/releases/download/v$HUGO_VERSION"
+          archive="hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
+          curl -fsSL --retry 3 "$base/$archive" -o "$archive"
+          curl -fsSL --retry 3 "$base/hugo_${HUGO_VERSION}_checksums.txt" -o checksums.txt
+          grep -F " $archive" checksums.txt | sha256sum --check
+          tar -xzf "$archive" hugo
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Test and build APK
+        working-directory: android
+        run: |
+          git -C ../site rev-parse HEAD
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+          unzip -t build/outputs/apk/release/*-unsigned.apk assets/app.json assets/about.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-unsigned
+          path: android/build/outputs/apk/release/*-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7

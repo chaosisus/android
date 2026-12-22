@@ -2,6 +2,8 @@
 
 Browse bands and records from [chaos is...us](https://chaosis.us), stream a release, or bookmark it for offline listening. The app comes with a catalogue and checks for updates when you open it.
 
+Download the signed APK from [GitHub Releases](https://github.com/chaosisus/android/releases/latest).
+
 If you’re switching from a debug build to a signed release, export your bookmarks from Saved before uninstalling the old app. Import them from Saved after installing the release. You’ll need to download offline audio again.
 
 ## Build a local APK
@@ -11,13 +13,15 @@ Use JDK 17, Android SDK 35 and Hugo 0.164.0. Set `ANDROID_HOME` to your SDK dire
 Run these commands from the Android repository. If you already have the site checked out alongside it, skip the clone.
 
 ```sh
-git clone https://codeberg.org/chaosis/site.git ../site
+git clone https://github.com/chaosisus/site.git ../site
 ./gradlew assembleDebug
 ```
 
 Gradle runs Hugo against `../site` to generate the catalogue and bundles the site’s About page and font licenses. It downloads the pinned yt-dlp release and checks its SHA-256 digest. To rebuild with the same catalogue, use the same site commit.
 
 The build produces an ARM64 APK for Android 8 or later at `build/outputs/apk/debug/chaos-is-us-debug.apk`.
+
+GitHub Actions runs the JVM tests and builds an unsigned release APK against the latest site commit. The build log records the site commit.
 
 ## Release signing
 
