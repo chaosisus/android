@@ -126,11 +126,11 @@ private fun Modifier.drawWithUnderline() = this.drawBehind {
     drawRect(Ink.ink, Offset(0f, size.height - 2.dp.toPx()), androidx.compose.ui.geometry.Size(size.width, 2.dp.toPx()))
 }
 
-@Composable fun RoundPlay(playing: Boolean, loading: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
+@Composable fun RoundPlay(playing: Boolean, loading: Boolean, size: Dp = 56.dp, playLabel: String = "play", onClick: () -> Unit) {
     Box(Modifier.size(size).clip(CircleShape).background(Ink.ink).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         if (loading) CircularProgressIndicator(Modifier.size(size * .45f), Ink.bg, strokeWidth = 2.5.dp)
         else Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            if (playing) "pause" else "play", Modifier.size(size * .55f), tint = Ink.bg)
+            if (playing) "pause" else playLabel, Modifier.size(size * .55f), tint = Ink.bg)
     }
 }
 

@@ -18,14 +18,31 @@ object Catalogue {
         return (0 until rows.length()).map { Band(rows.getJSONObject(it)) }
     }
 
+    // A previous app version may have cached a feed from before release dates were included.
+    private fun readFeed(context: Context, text: String): List<Band> {
+        val bands = parse(text)
+        if (bands.any { b -> b.records.any { it.has("release_date") } }) return bands
+        val records = bands.flatMap { it.records }.filter { it.label("key").isNotBlank() }
+        if (records.isEmpty()) return bands
+        val dates = bundled(context).flatMap { it.records }.filter { it.has("release_date") }
+            .associate { it.label("key") to it.label("release_date") }
+        records.forEach { record ->
+            dates[record.label("key")]?.let { record.put("release_date", it) }
+        }
+        return bands
+    }
+
+    private fun bundled(context: Context) =
+        context.assets.open("app.json").bufferedReader().use { parse(it.readText()) }
+
     fun initial(context: Context): List<Band> {
         val file = copy(context)
         if (file.isFile) {
-            runCatching { parse(file.readText()) }.onSuccess { return it }
+            runCatching { readFeed(context, file.readText()) }.onSuccess { return it }
             file.delete()
             etag(context).delete()
         }
-        return context.assets.open("app.json").bufferedReader().use { parse(it.readText()) }
+        return bundled(context)
     }
 
     fun refresh(context: Context, url: String = context.getString(R.string.catalogue_url)): List<Band>? = runCatching {
@@ -38,7 +55,7 @@ object Catalogue {
             val body = response.body ?: return null
             require(!body.source().request(16L * 1024 * 1024 + 1))
             val text = body.string()
-            val bands = parse(text)
+            val bands = readFeed(context, text)
             File(context.filesDir, "app.json.tmp").apply { writeText(text); check(renameTo(copy(context))) }
             response.header("ETag")?.let { etag(context).writeText(it) } ?: etag(context).delete()
             bands

@@ -24,9 +24,11 @@ data class Release(val band: String, val title: String, val year: String, val so
 }
 
 data class Track(val title: String, val uri: Uri, val headers: Map<String,String> = emptyMap()) {
-    fun item(release: Release) = MediaItem.Builder().setMediaId(release.key).setUri(uri)
+    fun item(release: Release, playlistIndex: Int? = null) = MediaItem.Builder().setMediaId(release.key).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setArtist(release.band).setTitle(title).setAlbumTitle(release.title)
-            .apply { if (release.cover.isNotEmpty()) setArtworkUri(Uri.parse(Images.sized(release.cover, 700))) }.build()).build()
+            .apply {
+                playlistIndex?.let { setExtras(android.os.Bundle().apply { putInt("playlistIndex", it) }) }
+                if (release.cover.isNotEmpty()) setArtworkUri(Uri.parse(Images.sized(release.cover, 700))) }.build()).build()
 }
 
 object Library {
@@ -71,8 +73,14 @@ object Library {
         return (0 until rows.length()).map {
             val row = rows.getJSONArray(it)
             Track(row.getString(0), Uri.fromFile(File(dir, row.getString(1))))
-        }
+        }.withCatalogueTitle(release)
     }
+
+    // One video can contain an entire record. The media session sees a single item even with chapters.
+    private fun List<Track>.withCatalogueTitle(release: Release): List<Track> =
+        if (release.source == "youtube" && size == 1 && release.title.isNotBlank())
+            listOf(single().copy(title = release.title))
+        else this
 
     private fun request(context: Context, release: Release, streaming: Boolean = false): YoutubeDLRequest {
         YoutubeDL.init(context.applicationContext)
@@ -104,9 +112,12 @@ object Library {
     }
 
     fun youtubeTrack(context: Context, release: Release, watch: String): Track =
-        online(context, release.copy(url = watch, embed = JSONObject().put("type", "youtube"))).first()
+        resolve(context, release.copy(url = watch, embed = JSONObject().put("type", "youtube"))).first()
 
-    fun online(context: Context, release: Release, download: Boolean = false): List<Track> {
+    fun online(context: Context, release: Release, download: Boolean = false): List<Track> =
+        resolve(context, release, download).withCatalogueTitle(release)
+
+    private fun resolve(context: Context, release: Release, download: Boolean = false): List<Track> {
         if (release.source == "bandcamp") return bandcamp(release, download)
         if (release.source == "archive") {
             val files = release.embed.getJSONArray("files")

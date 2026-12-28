@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,7 +62,14 @@ class Filters {
     val discovery = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var bandOrder by remember { mutableStateOf<List<Band>?>(null) }
     val filters = remember { Filters() }
-    val open: (String) -> Unit = { slug -> if (stack.lastOrNull() != slug) stack.add(slug); playerOpen = false }
+    val bands = app.bands
+    val matches by produceState(bands, bands, filters.query, filters.country, filters.status, filters.decade, filters.sort, filters.reversed) {
+        kotlinx.coroutines.delay(if (filters.query.isEmpty()) 0 else 120)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { filters.apply(bands) }
+    }
+    val state = rememberLazyGridState()
+    LaunchedEffect(filters.query, filters.country, filters.status, filters.decade, filters.sort, filters.reversed) { state.scrollToItem(0) }
+    val open: (String) -> Unit = { slug -> if (stack.lastOrNull() != slug) stack.add(slug); app.preview = null; playerOpen = false }
     BackHandler(playerOpen || stack.isNotEmpty() || tab != "discover") {
         when { playerOpen -> playerOpen = false; stack.isNotEmpty() -> stack.removeAt(stack.lastIndex); else -> tab = "discover" }
     }
@@ -69,25 +77,32 @@ class Filters {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 val band = stack.lastOrNull()?.let { app.lookup[it] }
-                AnimatedContent(band?.slug ?: "tab:$tab", transitionSpec = {
+                AnimatedContent(band?.slug ?: "tab:$tab",
+                    modifier = if (app.preview == null) Modifier else Modifier.clearAndSetSemantics {},
+                    transitionSpec = {
                     (fadeIn() + slideInHorizontally { it / 6 }) togetherWith fadeOut()
                 }, label = "screen") { key ->
                     val b = if (key.startsWith("tab:")) null else app.lookup[key]
                     when {
                         b != null -> BandPage(app, b, if (stack.size == 1) bandOrder else null, back = { stack.removeAt(stack.lastIndex) }, open = open)
-                        tab == "search" -> Search(app, filters, open)
-                        tab == "saved" -> Saved(app, open)
+                        key == "tab:search" -> Search(app, filters, state, matches, open)
+                        key == "tab:saved" -> Saved(app, open)
                         key == "tab:discover" -> discovery.SaveableStateProvider("discover") {
-                            Discover(app, active = !playerOpen && stack.isEmpty(), showPlayer = { playerOpen = true }) { slug, order ->
+                            Discover(app, active = !playerOpen && app.preview == null && stack.isEmpty(), showPlayer = { playerOpen = true }) { slug, order ->
                                 bandOrder = order
                                 open(slug)
                             }
                         }
                     }
                 }
+                app.preview?.let { album ->
+                    BackHandler(!playerOpen) { app.preview = null }
+                    AlbumScreen(app, album, open)
+                }
             }
             MiniPlayer(app) { playerOpen = true }
             NavBar(tab, app.stars.size) { selected ->
+                app.preview = null
                 bandOrder = null
                 stack.clear()
                 if (selected == tab && selected == "search") filters.query = ""
@@ -132,35 +147,31 @@ internal class Shelf(val title: String, val bands: List<Band> = emptyList(), val
     val size get() = bands.size + records.size
 }
 
-private val regions = mapOf(
-    "the americas" to "Argentina|Brazil|Canada|Chile|Colombia|Costa Rica|Ecuador|Guatemala|Mexico|Peru|Puerto Rico|United States|Venezuela",
-    "europe" to "Austria|Belarus|Belgium|Bosnia and Herzegovina|Croatia|Cyprus|Czechia|Denmark|Estonia|Finland|France|Germany|Greece|Hungary|Iceland|Italy|Kosovo|Latvia|Lithuania|Luxembourg|Montenegro|Netherlands|North Macedonia|Norway|Poland|Portugal|Romania|Russia|Serbia|Slovakia|Slovenia|Spain|Sweden|Switzerland|Ukraine|United Kingdom",
-    "asia" to "China|Georgia|Hong Kong|Indonesia|Israel|Japan|Kazakhstan|Kyrgyzstan|Malaysia|Philippines|Singapore|South Korea|Taiwan|Thailand|Turkey"
-).mapValues { it.value.split('|').toSet() }
-
-// The catalogue ranks bands, so these picks identify which LP to feature.
-private val essentialPicks = mapOf(
-    "orchid" to "Chaos Is Me", "jeromes-dream" to "Seeing Means More Than Safety",
-    "funeral-diner" to "The Underdark", "raein" to "Il n'y a pas d'orchestre",
-    "pg-99" to "Document #8", "envy" to "A Dead Sinking Story",
-    "suis-la-lune" to "Riala", "loma-prieta" to "I.V.", "ostraca" to "Disaster",
-    "daitro" to "Laisser Vivre Les Squelettes", "massa-nera" to "Derramar | Querer | Borrar",
-    "gillian-carter" to "Dreams of Suffocation", "frail-body" to "Artificial Bouquet",
-    "the-saddest-landscape" to "You Will Not Survive", "heaven-in-her-arms" to "White Halo",
-    "joliette" to "Luz Devora", "blind-girls" to "The Weight of Everything",
-    "shizune" to "Le Voyageur Imprudent"
-)
+internal fun JSONObject.releaseDate(): java.time.LocalDate? {
+    val value = label("release_date")
+    if (value.isBlank()) return null
+    val date = runCatching { java.time.LocalDate.parse(value) }.getOrNull() ?: return null
+    return date.takeIf { isNull("year") || it.year == optInt("year") }
+}
 
 internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
-    val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-    val latest = records.filter { (it.second.label("year").toIntOrNull() ?: 0) in 1000..year }
-        .sortedByDescending { it.second.label("year") }
+    val today = java.time.LocalDate.now()
+    val latest = records.mapNotNull { entry ->
+        val record = entry.second
+        val date = record.releaseDate()
+        val year = date?.year ?: record.optInt("year")
+        if (year !in 1000..today.year || (date != null && date > today)) return@mapNotNull null
+        // ISO dates sort after a bare year, keeping undated records last within their year.
+        entry to (date?.toString() ?: year.toString())
+    }.sortedByDescending { it.second }.map { it.first }
+        .distinctBy { it.second.optJSONObject("listen")?.label("url")?.ifBlank { null } ?: it.second }
     val demo = Regex("""\bdemo\b""", RegexOption.IGNORE_CASE)
-    val albums = records.filter { it.second.label("type") == "lp" }.groupBy { it.first }
-    val essentials = albums.keys.sortedBy { it.rank }.take(100).map { band ->
-        val options = albums.getValue(band)
-        options.firstOrNull { it.second.label("title") == essentialPicks[band.slug] } ?: options.first()
-    }
+    val albums = records.filter { it.second.label("type") == "lp" && (it.second.releaseDate()?.isAfter(today) != true) &&
+        it.second.optInt("year") <= today.year }.groupBy { it.first }
+    // The catalogue ranks bands. Use each band's earliest playable LP as its entry point.
+    val debut = compareBy<Pair<Band, JSONObject>> { it.second.optInt("year", Int.MAX_VALUE) }
+        .thenBy { it.second.releaseDate() ?: java.time.LocalDate.MAX }
+    val essentials = albums.keys.sortedBy { it.rank }.take(100).map { albums.getValue(it).minWith(debut) }
     val gems = albums.keys.filter { it.rank > 350 }.sortedBy { it.rank }.map { albums.getValue(it).first() }
     return listOf(
         Shelf("new releases", records = latest),
@@ -181,11 +192,13 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
     val source = if (seed.isEmpty()) recent.firstOrNull() else app.lookup[seed]
     val bandRows = remember(bands) {
         val popular = bands.sortedBy { it.rank }
-        regions.map { (name, countries) ->
-            Shelf("best of $name", popular.filter { it.country in countries })
+        val continents = JSONObject(app.assets.open("continents.json").bufferedReader().use { it.readText() })
+        val decade = java.time.Year.now().value / 10 * 10
+        popular.groupBy { continents.label(it.country) }.filterKeys(String::isNotBlank).map { (name, members) ->
+            Shelf(if (name == "americas") "best of the americas" else "best of $name", members)
         } + listOf(
-            Shelf("new bands", bands.filter { it.formed >= "2020" }),
-            Shelf("pioneers", bands.filter { it.formed.isNotEmpty() && it.formed <= "1995" })
+            Shelf("new bands", bands.filter { (it.formed.toIntOrNull() ?: 0) >= decade }),
+            Shelf("pioneers", bands.filter { (it.formed.toIntOrNull() ?: Int.MAX_VALUE) <= 1995 })
         )
     }
     val added = remember(bands) { Shelf("recently added", bands.sortedByDescending { it.data.label("added") }) }
@@ -261,7 +274,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         BandCard(b, modifier) { open(b.slug, shelf.bands) }
     } else {
         val (b, r) = shelf.records[i]
-        AlbumCard(app, b, r, modifier, { app.playRecord(shelf.records, i) }) { open(b.slug, null) }
+        AlbumCard(app, b, r, modifier, { app.preview = Preview(b, r) { app.play(b, r, false, it, remaining = shelf.records.drop(i + 1)) } }) { open(b.slug, null) }
     }
 }
 
@@ -274,23 +287,19 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
 
 // ---------- search ----------
 
-@Composable private fun Search(app: CatalogueActivity, f: Filters, open: (String) -> Unit) {
+@Composable private fun Search(app: CatalogueActivity, f: Filters, state: LazyGridState, matches: List<Band>, open: (String) -> Unit) {
     val bands = app.bands
-    val matches by produceState(bands, bands, f.query, f.country, f.status, f.decade, f.sort, f.reversed) {
-        kotlinx.coroutines.delay(if (f.query.isEmpty()) 0 else 120)
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { f.apply(bands) }
-    }
+    val decades = remember(bands) { bands.mapNotNull { it.formed.toIntOrNull() }.map { it / 10 * 10 }.distinct().sorted() }
+    val statuses = remember(bands) { bands.map { it.status }.filter(String::isNotBlank).distinct().sorted() }
     val countries = remember(bands) { bands.groupingBy { it.country }.eachCount().filterKeys(String::isNotBlank).entries.sortedByDescending { it.value } }
     val focus = LocalFocusManager.current
-    val state = rememberLazyGridState()
-    LaunchedEffect(f.query, f.country, f.status, f.decade, f.sort, f.reversed) { state.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
         Header("search")
         SearchField(f.query, "bands, places, records", Modifier.padding(16.dp, 12.dp, 16.dp, 8.dp), focus) { f.query = it }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Choice("country", f.country, countries.map { it.key to it.value }) { f.country = it }
-            Choice("decade", f.decade, (1980..2020 step 10).map { "${it}s" to null }) { f.decade = it }
-            Choice("status", f.status, listOf("active" to null, "inactive" to null)) { f.status = it }
+            Choice("decade", f.decade, decades.map { "${it}s" to null }) { f.decade = it }
+            Choice("status", f.status, statuses.map { it to null }) { f.status = it }
             Choice("sort", f.sort, listOf("a-z" to null, "formed" to null, "added" to null), empty = "popular") { f.reversed = f.sort == it && !f.reversed; f.sort = it }
             if (f.active) Pill("clear", dashed = true) { f.clear() }
         }
@@ -407,7 +416,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
 
 @Composable private fun ShelfCover(app: CatalogueActivity, b: Band, r: JSONObject) {
     val current = app.isCurrent(b, r)
-    Column(Modifier.width(128.dp).clickable { app.play(b, r, false) }) {
+    Column(Modifier.width(128.dp).clickable { app.preview = Preview(b, r) { app.play(b, r, false, it) } }) {
         Box(Modifier.size(128.dp)) {
             Cover(r.optJSONObject("cover")?.label("url"), Modifier.fillMaxSize().border(1.dp, Ink.line), label = r.label("title"))
             if (current && (app.resolving || app.playback.playing)) Box(Modifier.matchParentSize().background(Color.Black.copy(.5f)), contentAlignment = Alignment.Center) {
@@ -541,7 +550,11 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
     val offline = embed != null && state == "Saved" && app.stars.containsKey(r.label("key"))
     val cover = r.optJSONObject("cover")?.label("url") ?: embed?.label("video")?.takeIf { it.isNotEmpty() }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
     Column {
-        Row(Modifier.fillMaxWidth().combinedClickable(enabled = embed != null || url.isNotEmpty(), onLongClick = { if (!live) app.share(b, r) }) { if (embed != null) app.play(b, r, live, bandOrder = bandOrder) else app.link(url) }.padding(vertical = 7.dp),
+        Row(Modifier.fillMaxWidth().combinedClickable(enabled = embed != null || url.isNotEmpty(), onLongClick = { if (!live) app.share(b, r) }) { when {
+                embed == null -> app.link(url)
+                live -> app.play(b, r, true)
+                else -> app.preview = Preview(b, r) { app.play(b, r, false, it, bandOrder) }
+            } }.padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box {
                 Cover(cover, Modifier.size(if (compact) 44.dp else 58.dp).border(1.dp, Ink.line), label = r.label("title"))
@@ -563,6 +576,71 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                 val saved = app.stars.containsKey(key)
                 IconButton({ app.star(b, r) }) { Icon(if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (saved) "unsave" else "save", tint = if (saved) Ink.ink else Ink.muted) }
             }
+        }
+    }
+}
+
+data class Preview(val band: Band, val record: JSONObject, val play: (Int) -> Unit)
+
+@Composable private fun AlbumScreen(app: CatalogueActivity, preview: Preview, open: (String) -> Unit) {
+    val release = remember(preview) { app.releaseFor(preview.band, preview.record, false) } ?: return
+    val titles by produceState<List<String>?>(null, preview) {
+        val listed = release.embed.rows("chapters").map { it.label("t") }
+        value = when {
+            Library.saved(app, release) -> runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Library.local(app, release).map { it.title } }
+            }.getOrDefault(listed).let { if (it.size == 1 && listed.size > 1) listed else it }
+            release.source == "bandcamp" || release.source == "archive" ->
+                runCatching { retryStream { Library.online(app, release).map { it.title } } }.getOrDefault(listed)
+            listed.isNotEmpty() -> listed
+            else -> runCatching {
+                retryStream { Library.youtubeParts(app, release)?.indices?.map { "Track ${it + 1}" } ?: listOf(release.title) }
+            }.getOrDefault(emptyList())
+        }
+    }
+    val current = app.isCurrent(preview.band, preview.record)
+    val playing = current && app.playback.playing
+    val loading = current && (app.resolving || app.playback.buffering)
+    val index = if (current && !app.resolving) {
+        app.player?.currentMediaItem?.playlistIndex ?: app.trackIndex(position(app))
+    } else -1
+    val tint = coverTint(release.cover)
+    LazyColumn(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to tint, .65f to Ink.bg))
+        .statusBarsPadding(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 24.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ app.preview = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "back to catalogue", tint = Ink.ink) }
+                T(release.band, 14.sp, bold = true, modifier = Modifier.weight(1f).clickable { open(release.slug) })
+                IconButton({ app.share(preview.band, preview.record) }) { Icon(Icons.Filled.Share, "share record", tint = Ink.ink) }
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Cover(release.cover, Modifier.fillMaxWidth(.78f).aspectRatio(1f).border(1.dp, Ink.line), px = 700, label = release.title)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T(release.title, 22.sp, Color.White, bold = true, lines = 3)
+                    T(listOf(release.band, release.year).filter(String::isNotBlank).joinToString(" · "), 13.sp, Ink.muted, lines = 2,
+                        modifier = Modifier.clickable { open(release.slug) })
+                }
+                val key = preview.record.label("key")
+                if (key.isNotEmpty()) {
+                    val saved = app.stars.containsKey(key)
+                    IconButton({ app.star(preview.band, preview.record) }) {
+                        Icon(if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (saved) "unsave" else "save", tint = Ink.ink)
+                    }
+                }
+                RoundPlay(playing, loading, 70.dp, playLabel = "play album") {
+                    if (!loading) {
+                        if (current) app.togglePlayback() else preview.play(0)
+                    }
+                }
+            }
+            SectionTitle("tracks")
+            if (titles == null) CircularProgressIndicator(Modifier.size(24.dp), color = Ink.ink)
+            else if (titles.isNullOrEmpty()) T("Track list unavailable", color = Ink.muted)
+        }
+        itemsIndexed(titles.orEmpty()) { i, title ->
+            TrackRow(i, title, i == index, playing) { preview.play(i) }
         }
     }
 }

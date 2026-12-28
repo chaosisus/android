@@ -2,7 +2,9 @@
 
 Browse bands and records from [chaos is...us](https://chaosis.us), stream a release, or bookmark it for offline listening. The app comes with a catalogue and checks for updates when you open it.
 
-Download the signed APK from [GitHub Releases](https://github.com/chaosisus/android/releases/latest).
+[Download the latest signed APK](https://github.com/chaosisus/android/releases/latest) or [add the app to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/chaosisus/android). In Obtainium you can also paste `https://github.com/chaosisus/android` into Add app.
+
+New releases uses catalogue release dates and falls back to the year when the day is unknown. Essentials shows the earliest playable LP from each of the top 100 ranked bands with an eligible LP.
 
 If you’re switching from a debug build to a signed release, export your bookmarks from Saved before uninstalling the old app. Import them from Saved after installing the release. You’ll need to download offline audio again.
 
@@ -26,6 +28,8 @@ GitHub Actions runs the JVM tests and builds an unsigned release APK against the
 ## Release signing
 
 `./gradlew assembleRelease` builds an unsigned APK. To sign locally, run `./gradlew assembleRelease -PsignRelease`. Gradle reads the PKCS#12 keystore `release.p12` (alias `chaos`) and its single-line `password` file from `~/.config/chaosis/android-release/`. Keep both files private and back them up securely. Updates require the same signing key.
+
+For each stable release, increment both Android version fields and add a Fastlane changelog named after the version code. Use a matching `v<versionName>` tag. Attach the signed release APK as `chaos-is-us.apk` to the GitHub release. The website reads the latest release and links to its single APK. Obtainium tracks the repository. Check the signing certificate against the previous release before publishing.
 
 ## Tests
 

@@ -47,6 +47,57 @@ class PlaybackTest {
             player.mediaMetadata.title.toString() == title && player.currentMediaItem?.mediaId == app.release?.key
     }
 
+    @Test fun fullAlbumPublishesCatalogueTitleToMediaController() {
+        val record = JSONObject(first.toString()).put("title", "5 Pieces Songs")
+        record.getJSONObject("listen").getJSONObject("embed").put("type", "youtube")
+        val release = ui.runOnIdle { app.releaseFor(alpha, record, false)!! }
+        val dir = Library.cached(context, release.key)
+        dir.mkdirs()
+        try {
+            fixture.server.url("/silent.wav").toUrl().openStream().use { input ->
+                File(dir, "ep.wav").outputStream().use { input.copyTo(it) }
+            }
+            File(dir, "tracks.json").writeText("""[["Alpha - 5 Pieces Songs (1999) [Full EP]", "ep.wav"]]""")
+            ui.runOnIdle { app.playRecord(listOf(alpha to record), 0) }
+            playing("5 Pieces Songs")
+            ui.runOnIdle {
+                assertEquals("Alpha", app.player!!.mediaMetadata.artist)
+                assertEquals("5 Pieces Songs", app.player!!.mediaMetadata.albumTitle)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun transientFailureRecoversWithoutAnotherTap() {
+        fixture.fail = true
+        ui.runOnIdle { app.play(alpha, first, false) }
+        await { fixture.server.requestCount > 0 }
+        fixture.fail = false
+        playing("First")
+    }
+
+    @Test fun emptyControllerRestoresPausedTrackAndPosition() {
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())
+        ui.runOnIdle { app.play(alpha, multi, false, 1) }
+        playing("Last")
+        ui.runOnIdle { app.player!!.pause(); app.player!!.seekTo(4200) }
+        val prefs = context.getSharedPreferences("native-catalogue", 0)
+        await { prefs.getLong("position", 0) == 4200L && prefs.getInt("index", 0) == 1 }
+        ui.runOnIdle { app.player!!.clearMediaItems() }
+        scenario.recreate()
+        scenario.onActivity { app = it }
+        await { app.player?.playbackState == Player.STATE_READY && app.bands.size == 5 }
+        ui.runOnIdle {
+            assertFalse(app.player!!.playWhenReady)
+            assertEquals("Last", app.player!!.mediaMetadata.title)
+            assertEquals(4200L, app.player!!.currentPosition)
+            app.togglePlayback()
+        }
+        playing("Last")
+    }
+
     @Test fun replacingPlayingQueueCannotStartTheFollowingBand() {
         ui.runOnIdle { app.play(alpha, first, false) }
         playing("First")
@@ -155,6 +206,23 @@ class PlaybackTest {
         await { Library.isCached(app, release.key) && !Library.isKept(app, release.key) }
     }
 
+    @Test fun searchRestoresScrolledResultsAcrossTabs() {
+        ui.runOnIdle {
+            app.bands = (1..40).map { i ->
+                Band(JSONObject().put("slug", "match-$i").put("name", "Match $i"))
+            }
+        }
+        ui.onNodeWithContentDescription("search").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("Match")
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(24)
+        ui.onNodeWithText("Match 25").assertIsDisplayed()
+        ui.onNodeWithContentDescription("saved").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("search").performClick()
+        ui.onNodeWithText("Match 25").assertIsDisplayed()
+        ui.onNodeWithText("Match 1").assertDoesNotExist()
+    }
+
     @Test fun searchAndGridToggleKeepMatchingBand() {
         ui.onNodeWithContentDescription("search").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("Third")
@@ -162,7 +230,31 @@ class PlaybackTest {
         ui.onNodeWithText("Beta").assertIsDisplayed()
         ui.onNodeWithContentDescription("toggle layout").performClick()
         ui.onNodeWithText("Beta").performClick()
-        ui.onNodeWithText("Third").assertExists()
+        ui.onNodeWithText("Third").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodes(hasText("Third") and hasText("1")).fetchSemanticsNodes().size == 1 }
+        ui.runOnIdle { assertNull(app.release) }
+        ui.onNode(hasText("Third") and hasText("1")).performScrollTo().performClick()
+        playing("Third")
+    }
+
+    @Test fun browsingAnotherAlbumKeepsPlaybackUntilPlayAlbum() {
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())
+        multi.put("release_date", "2001-02-03")
+        ui.runOnIdle { app.play(beta, third, false) }
+        playing("Third")
+        ui.runOnIdle { app.preview = Preview(alpha, multi) { app.play(alpha, multi, false, it) } }
+        ui.onNodeWithContentDescription("play album").assertIsDisplayed()
+        ui.onNodeWithText("Alpha · 2001").assertIsDisplayed()
+        ui.onNodeWithContentDescription("back to catalogue").performClick()
+        ui.runOnIdle { assertNull(app.preview) }
+        playing("Third")
+        ui.runOnIdle { app.preview = Preview(alpha, multi) { app.play(alpha, multi, false, it) } }
+        ui.onNodeWithContentDescription("play album").performClick()
+        playing("Multi")
+        ui.runOnIdle { assertEquals(2, app.player!!.mediaItemCount) }
+        ui.onNodeWithText("Last").performScrollTo().performClick()
+        playing("Last")
     }
 
     @Test fun closeWhileLoadingLeavesNoPlaybackOrHistoryFromAnotherBand() {

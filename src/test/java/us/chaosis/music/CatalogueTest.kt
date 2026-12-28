@@ -60,11 +60,32 @@ class CatalogueTest {
         assertTrue(picks.all { it.second.getString("title") == "First" })
     }
 
-    @Test fun preferredAlbumAndHiddenGemsUseDifferentSelectionRules() {
-        val rows = shelves(listOf(band("Orchid", 1, "Other", "Chaos Is Me"),
-            band("Boundary", 350, "Border"), band("Rare", 351, "First", "Second")))
-        assertEquals("Chaos Is Me", rows.getValue("essentials").first().second.getString("title"))
+    @Test fun essentialsChooseEarliestPlayableLpAndHiddenGemsUseRank() {
+        val popular = band("Popular", 1, "Later", "Debut", "Undated", "Earlier EP")
+        popular.records[1].put("year", 1999)
+        popular.records[2].remove("year")
+        popular.records[3].put("year", 1998).put("type", "ep")
+        val rows = shelves(listOf(popular, band("Boundary", 350, "Border"), band("Rare", 351, "First", "Second")))
+        assertEquals("Debut", rows.getValue("essentials").first().second.getString("title"))
         assertEquals(listOf("Rare"), rows.getValue("hidden gems").map { it.first.name })
+    }
+
+    @Test fun catalogueDateMustBeValidAndMatchYear() {
+        val record = JSONObject().put("year", 2000)
+        assertNull(record.releaseDate())
+        assertNull(record.put("release_date", "2000-02-30").releaseDate())
+        assertNull(record.put("release_date", "2026-04-04").releaseDate())
+        assertEquals("2000-02-29", record.put("release_date", "2000-02-29").releaseDate().toString())
+    }
+
+    @Test fun newestRecordsUseFullDatesAndExcludeFutureAndDuplicateStreams() {
+        val b = band("Example", 1, "Early", "Late", "Unknown", "Future", "Late")
+        b.records[0].put("release_date", "2000-01-05")
+        b.records[1].put("release_date", "2000-12-05")
+        val tomorrow = java.time.LocalDate.now().plusDays(1)
+        b.records[3].put("year", tomorrow.year).put("release_date", tomorrow.toString())
+        assertEquals(listOf("Late", "Early", "Unknown"),
+            shelves(listOf(b)).getValue("new releases").map { it.second.label("title") })
     }
 
     @Test fun shelvesHandleSplitDemoAndMissingYear() {

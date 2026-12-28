@@ -92,6 +92,7 @@ class CatalogueActivity : ComponentActivity() {
     var release by mutableStateOf<Release?>(null)
     var resolving by mutableStateOf(false)
     var notice by mutableStateOf("")
+    var preview by mutableStateOf<Preview?>(null)
     val playback = Playback()
     private var job: Job? = null
     private val prefs by lazy { getSharedPreferences("native-catalogue", MODE_PRIVATE) }
@@ -241,7 +242,11 @@ class CatalogueActivity : ComponentActivity() {
                 player = p
                 p.addListener(listener)
                 playback.read(p)
-                if (!resolving && p.mediaItemCount > 0) prefs.getString("release", null)?.let { release = Release.read(JSONArray(it)) }
+                if (!resolving) prefs.getString("release", null)?.let {
+                    val saved = Release.read(JSONArray(it))
+                    if (p.mediaItemCount > 0) release = saved
+                    else startRelease(saved, prefs.getInt("index", 0), prefs.getLong("position", 0), false)
+                }
             }
         }, { runOnUiThread(it) })
         lifecycleScope.launch {
@@ -375,9 +380,13 @@ class CatalogueActivity : ComponentActivity() {
                 }
             }
         }
-        if (isCurrent(b, row, live) && player?.playbackState != Player.STATE_ENDED && !resolving && (player?.mediaItemCount ?: 0) > 0) {
-            if (track >= 0) jump(track) else togglePlayback()
-            return
+        val p = player
+        if (isCurrent(b, row, live) && !resolving && p != null && p.mediaItemCount > 0 &&
+            p.playbackState != Player.STATE_ENDED && p.playerError == null) {
+            if (track < 0) return togglePlayback()
+            if (p.currentMediaItem?.playlistIndex == null) return jump(track)
+            val index = (0 until p.mediaItemCount).firstOrNull { p.getMediaItemAt(it).playlistIndex == track }
+            if (index != null) return jump(index)
         }
         val listen = if (live) row else row.optJSONObject("listen") ?: return
         val r = releaseFor(b, row, live) ?: return link(listen.label("url"))
@@ -389,47 +398,55 @@ class CatalogueActivity : ComponentActivity() {
         val current = release ?: return
         if (resolving) return
         when {
-            p.playerError != null || p.mediaItemCount == 0 -> startRelease(current, -1)
+            p.playerError != null -> startRelease(current, p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex, p.currentPosition)
+            p.mediaItemCount == 0 -> startRelease(current, prefs.getInt("index", 0), prefs.getLong("position", 0))
             p.isPlaying -> p.pause()
             else -> p.play()
         }
     }
 
-    private fun startRelease(r: Release, track: Int) {
+    private fun startRelease(r: Release, track: Int, position: Long? = null, autoplay: Boolean = true) {
         clearQueue()
         release = r
         notice = ""
         resolving = true
-        addHistory(r.slug)
+        if (autoplay) addHistory(r.slug)
         job = lifecycleScope.launch {
             try {
                 val local = Library.saved(this@CatalogueActivity, r)
-                val parts = if (local) null else withContext(Dispatchers.IO) { Library.youtubeParts(this@CatalogueActivity, r) }
-                val tracks = withContext(Dispatchers.IO) {
+                val parts = if (local) null else retryStream { Library.youtubeParts(this@CatalogueActivity, r) }
+                val selected = if (parts == null) 0 else track.coerceIn(0, parts.lastIndex)
+                val tracks = retryStream {
                     when {
                         local -> Library.local(this@CatalogueActivity, r)
-                        parts != null -> listOf(Library.youtubeTrack(this@CatalogueActivity, r, parts.first()))
+                        parts != null -> listOf(Library.youtubeTrack(this@CatalogueActivity, r, parts[selected]))
                         else -> Library.online(this@CatalogueActivity, r)
                     }
                 }
                 check(tracks.isNotEmpty())
                 val p = withContext(Dispatchers.IO) { connection.get() }
                 tracks.forEach { if (it.headers.isNotEmpty()) PlayerService.headers[it.uri.toString()] = it.headers }
-                prefs.edit().putString("release", r.json().toString()).apply()
-                p.setMediaItems(tracks.map<Track, MediaItem> { it.item(r) }, track.coerceIn(0, tracks.lastIndex), 0)
-                if (track > 0 && tracks.size == 1) chapters.getOrNull(track)?.let { p.seekTo(it.first) }
+                prefs.edit().putString("release", r.json().toString())
+                    .putInt("index", if (parts != null) selected else track.coerceIn(0, tracks.lastIndex))
+                    .putLong("position", position ?: 0).apply()
+                p.setMediaItems(tracks.map<Track, MediaItem> { it.item(r, parts?.let { selected }) }, track.coerceIn(0, tracks.lastIndex), position ?: 0)
+                if (position == null && parts == null && track > 0 && tracks.size == 1) chapters.getOrNull(track)?.let { p.seekTo(it.first) }
                 p.prepare()
-                p.play()
+                p.playWhenReady = autoplay
                 resolving = false
                 // Resolve the rest of a playlist while the first video plays.
-                parts?.drop(1)?.forEach { watch ->
-                    val t = try {
-                        withContext(Dispatchers.IO) { Library.youtubeTrack(this@CatalogueActivity, r, watch) }
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { null }
-                    if (t != null) {
-                        if (t.headers.isNotEmpty()) PlayerService.headers[t.uri.toString()] = t.headers
-                        p.addMediaItem(t.item(r))
+                parts?.let {
+                    val order = (selected + 1..parts.lastIndex) + (selected - 1 downTo 0)
+                    for (i in order) {
+                        val watch = parts[i]
+                        val t = try {
+                            retryStream { Library.youtubeTrack(this@CatalogueActivity, r, watch) }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { null }
+                        if (t != null) {
+                            if (t.headers.isNotEmpty()) PlayerService.headers[t.uri.toString()] = t.headers
+                            p.addMediaItem(if (i < selected) 0 else p.mediaItemCount, t.item(r, i))
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -449,4 +466,18 @@ class CatalogueActivity : ComponentActivity() {
         MediaController.releaseFuture(connection)
         super.onDestroy()
     }
+}
+
+internal suspend fun <T> retryStream(load: () -> T): T {
+    for (attempt in 0..3) {
+        try {
+            return withContext(Dispatchers.IO) { load() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (attempt == 3) throw e
+            delay(500L shl attempt)
+        }
+    }
+    error("Unreachable")
 }

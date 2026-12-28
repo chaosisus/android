@@ -19,6 +19,36 @@ class StorageTest {
         tag.delete()
     }
 
+    @Test fun fullVideoUsesCatalogueMetadataEvenForOldDownloads() {
+        val ep = Release("Kulara", "5 Pieces Songs", "1999", "youtube", "https://example.org/kulara")
+        val dir = Library.cached(context, ep.key)
+        dir.mkdirs()
+        try {
+            val rows = File(dir, "tracks.json")
+            rows.writeText("""[["Kulara - 5 Pieces Songs (1999) [Full EP]", "ep.webm"]]""")
+            val metadata = Library.local(context, ep).single().item(ep).mediaMetadata
+            assertEquals(ep.title, metadata.title)
+            assertEquals(ep.title, metadata.albumTitle)
+            assertEquals(ep.band, metadata.artist)
+            rows.writeText("""[["Two Suns Day", "1.webm"], ["Your Own Gain", "2.webm"]]""")
+            assertEquals(listOf("Two Suns Day", "Your Own Gain"), Library.local(context, ep).map { it.title })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun legacyFeedRetainsDatesFromBundleAndUpdatesOtherFields() {
+        val band = Catalogue.initial(context).first { b -> b.records.any { it.releaseDate() != null } }
+        val record = band.records.first { it.releaseDate() != null }
+        val date = record.releaseDate()
+        band.records.forEach { it.remove("release_date") }
+        band.data.put("name", "Updated")
+        copy.writeText("[${band.data}]")
+        val updated = Catalogue.initial(context).single()
+        assertEquals("Updated", updated.name)
+        assertEquals(date, updated.records.first { it.label("key") == record.label("key") }.releaseDate())
+    }
+
     @Test fun brokenCacheFallsBackToBundledCatalogue() {
         copy.writeText("[{}]")
         tag.writeText("stale")
@@ -26,6 +56,22 @@ class StorageTest {
         assertTrue(bands.any { it.playable.isNotEmpty() })
         assertFalse(copy.exists())
         assertFalse(tag.exists())
+    }
+
+    @Test fun refreshedReleaseDatesDriveNewReleasesAfterRestart() {
+        MockWebServer().use { server ->
+            val feed = """[{"name":"One","slug":"one","releases":[
+                {"title":"First","year":2001,"release_date":"2001-02-01","listen":{"url":"a","embed":{}}},
+                {"title":"Second","year":2001,"release_date":"2001-07-12","listen":{"url":"b","embed":{}}}
+            ]}]"""
+            server.enqueue(MockResponse().setBody(feed))
+            val fresh = Catalogue.refresh(context, server.url("/app.json").toString())!!
+            for (bands in listOf(fresh, Catalogue.initial(context))) {
+                val band = bands.single()
+                val shelf = recordShelves(band.playable.map { band to it }).first { it.title == "new releases" }
+                assertEquals(listOf("Second", "First"), shelf.records.map { it.second.label("title") })
+            }
+        }
     }
 
     @Test fun conditionalRefreshKeepsLastGoodCatalogue() {

@@ -82,7 +82,7 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
     }
 }
 
-@Composable private fun coverTint(url: String): Color {
+@Composable internal fun coverTint(url: String): Color {
     val context = LocalContext.current
     var tint by remember(url) { mutableStateOf(Ink.card) }
     LaunchedEffect(url) {
@@ -178,15 +178,20 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
         if (titles.size > 1) {
             SectionTitle("tracks")
             titles.forEachIndexed { i, title ->
-                val on = i == index
-                Row(Modifier.fillMaxWidth().clickable { app.jump(i) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(28.dp)) {
-                        if (on && pb.playing) Icon(Icons.Filled.GraphicEq, null, Modifier.size(16.dp), tint = Ink.green) else T("${i + 1}", 12.sp, if (on) Ink.green else Ink.dim)
-                    }
-                    T(title, 14.sp, if (on) Ink.green else Ink.ink, bold = on, modifier = Modifier.weight(1f))
-                }
+                TrackRow(i, title, i == index, pb.playing) { app.jump(i) }
             }
         }
         Spacer(Modifier.height(30.dp))
+    }
+}
+
+@Composable fun TrackRow(index: Int, title: String, selected: Boolean, playing: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(28.dp)) {
+            if (selected && playing) Icon(Icons.Filled.GraphicEq, "playing", Modifier.size(16.dp), tint = Ink.green)
+            else T("${index + 1}", 12.sp, if (selected) Ink.green else Ink.dim)
+        }
+        T(title, 14.sp, if (selected) Ink.green else Ink.ink, bold = selected, lines = 3, modifier = Modifier.weight(1f))
     }
 }

@@ -1,0 +1,6 @@
+Browse an album before pressing play, or start with any track.
+Reopen the app to pick up where you left off.
+Keep your place in search when switching tabs.
+Find recent releases by date and explore Essentials by band popularity and debut LP.
+Retry interrupted streams automatically.
+See the album title for full-record uploads on car and lock-screen displays.

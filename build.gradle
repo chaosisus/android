@@ -1,3 +1,7 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.ibm.icu:icu4j:72.1' }
+}
 plugins {
     id 'com.android.application' version '8.9.2'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20'
@@ -25,8 +29,8 @@ android {
         applicationId 'us.chaosis.music'
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName '0.6'
+        versionCode 7
+        versionName '0.7'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         resValue 'string', 'catalogue_url', 'https://chaosis.us/app.json'
         // Phones are arm64; the x86_64 emulator runs it through its ARM translation.
@@ -82,7 +86,29 @@ tasks.register('catalogue', Exec) {
     def localHugo = file('../.tools/hugo-0.164.0/hugo')
     commandLine localHugo.exists() ? localHugo : 'hugo', '--environment', 'android', '--source', siteDir, '--destination', siteOutput.get().asFile, '--cleanDestinationDir', '--quiet'
 }
+// Generate the small English country lookup at build time so ICU stays out of the APK.
+def continents = layout.buildDirectory.file('generated/geography/continents.json')
+tasks.register('continents') {
+    outputs.file continents
+    doLast {
+        def names = [:]
+        com.ibm.icu.util.Region.getAvailable(com.ibm.icu.util.Region.RegionType.TERRITORY).each { region ->
+            def continent = region.getContainingRegion(com.ibm.icu.util.Region.RegionType.CONTINENT)
+            if (continent == null) return
+            def label = new com.ibm.icu.util.ULocale('und_' + continent).getDisplayCountry(com.ibm.icu.util.ULocale.ENGLISH).toLowerCase(Locale.ROOT)
+            def country = new com.ibm.icu.util.ULocale('und_' + region)
+            [country.getDisplayCountry(com.ibm.icu.util.ULocale.ENGLISH), country.toLocale().getDisplayCountry(Locale.ENGLISH),
+             com.ibm.icu.text.LocaleDisplayNames.getInstance(Locale.ENGLISH, com.ibm.icu.text.DisplayContext.LENGTH_SHORT).regionDisplayName(region.toString())].each {
+                names[it] = label
+                names[it.replace(' & ', ' and ')] = label
+            }
+        }
+        continents.get().asFile.setText(groovy.json.JsonOutput.toJson(names), 'UTF-8')
+    }
+}
 tasks.register('nativeCatalogue', Sync) {
+    dependsOn 'continents'
+    from(continents)
     dependsOn 'catalogue'
     from(siteOutput) { include 'app.json' }
     from(new File(siteDir, 'content/about.md'))
