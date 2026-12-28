@@ -187,6 +187,67 @@ class PlaybackTest {
         ui.runOnIdle { assertEquals(app.release!!.title, app.player!!.mediaMetadata.albumTitle) }
     }
 
+    @Test fun importQueuesDownloadsAndShowsOfflineCopiesInBothSavedLayouts() {
+        val release = app.releaseFor(alpha, first, false)!!
+        val rows = org.json.JSONArray("""[{"slug":"Alpha","key":"First","title":"First","at":1}]""")
+        ui.runOnIdle { app.importBookmarks(rows) }
+        await { Library.isKept(app, release.key) && app.downloads[release.key] == "Saved" }
+        val requests = fixture.server.requestCount
+        assertTrue(requests >= 2)
+        ui.runOnIdle { app.importBookmarks(rows) }
+        ui.onNodeWithContentDescription("saved").performClick()
+        ui.onNodeWithText("Downloaded").assertExists()
+        ui.onNodeWithContentDescription("show as list").performClick()
+        ui.onNodeWithText("Downloaded").assertExists()
+        assertEquals(requests, fixture.server.requestCount)
+        ui.runOnIdle { app.star(alpha, first) }
+    }
+
+    @Test fun albumShowsCompletedTracksBeforeTheWholeDownloadFinishes() {
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())
+        val release = app.releaseFor(alpha, multi, false)!!
+        val gate = java.util.concurrent.CountDownLatch(1)
+        fixture.holdLastTrack = gate
+        try {
+            ui.runOnIdle {
+                app.preview = Preview(alpha, multi) {}
+                app.star(alpha, multi)
+            }
+            await { DownloadService.progress[release.key]?.track == 2 }
+            ui.onNodeWithText("Track 2 of 2").assertExists()
+            ui.onNodeWithText("50% overall").assertExists()
+            ui.onNodeWithContentDescription("track complete").performScrollTo().assertIsDisplayed()
+            assertFalse(Library.isKept(app, release.key))
+        } finally {
+            gate.countDown()
+        }
+        await { app.downloads[release.key] == "Saved" }
+        ui.onNodeWithText("Downloaded").assertExists()
+        ui.onAllNodesWithContentDescription("downloaded").assertCountEquals(2)
+        ui.runOnIdle { app.star(alpha, multi) }
+    }
+
+    @Test fun trackSelectionUsesDownloadEvenWhenTheQueueStartedOnline() {
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())
+        val release = app.releaseFor(alpha, multi, false)!!
+        ui.runOnIdle { app.play(alpha, multi, false) }
+        playing("Multi")
+        ui.runOnIdle { app.star(alpha, multi) }
+        await { Library.isKept(app, release.key) && !DownloadService.saving(release.key) }
+        fixture.fail = true
+        val requests = fixture.server.requestCount
+        ui.runOnIdle { app.play(alpha, multi, false, 1) }
+        playing("Last")
+        ui.runOnIdle {
+            assertTrue(app.player!!.currentMediaItem!!.mediaMetadata.extras!!.getBoolean("offline"))
+            assertEquals(requests, fixture.server.requestCount)
+            app.closePlayer()
+            app.star(alpha, multi)
+        }
+    }
+
     @Test fun bookmarkSurvivesRecreationAndPlaysOffline() {
         val release = app.releaseFor(alpha, first, false)!!
         ui.runOnIdle { app.star(alpha, first) }

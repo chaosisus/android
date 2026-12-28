@@ -162,6 +162,7 @@ private fun Modifier.drawWithUnderline() = this.drawBehind {
         }
         Spacer(Modifier.height(6.dp))
         T(r.label("title"), 13.sp, if (current) Ink.green else Ink.ink, bold = true)
+        if (app.stars.containsKey(r.label("key"))) DownloadCaption(app, r)
         T(listOf(b.name, r.label("year")).filter(String::isNotBlank).joinToString(" · "), 12.sp, Ink.muted, modifier = Modifier.clickable(onClick = openBand))
     }
 }

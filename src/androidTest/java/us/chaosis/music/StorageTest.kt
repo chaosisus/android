@@ -135,7 +135,11 @@ class StorageTest {
         val fixture = Fixture()
         fixture.server.use { server ->
             val record = Release("Artist", "Multi", "", "bandcamp", server.url("/Multi").toString())
-            Library.download(context, record) { false }
+            val progress = mutableListOf<DownloadProgress>()
+            Library.download(context, record, progress = { progress.add(it) }) { false }
+            assertEquals(listOf(1, 2), progress.filter { it.percent == 100 }.map { it.track })
+            assertTrue(progress.any { it.percent != null && it.percent in 1..99 })
+            assertEquals(1f, progress.last().albumFraction)
             Library.release(context, record.key)
             assertTrue(Library.isCached(context, record.key))
             assertTrue(Library.keep(context, record.key))

@@ -429,6 +429,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         Spacer(Modifier.height(6.dp))
         T(r.label("title"), 13.sp, if (current) Ink.green else Ink.ink, bold = true)
         T(r.label("year"), 12.sp, Ink.muted)
+        DownloadCaption(app, r)
     }
 }
 
@@ -568,6 +569,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                 val with = r.words("with")
                 T(listOfNotNull(b.name.takeIf { showBand }, r.label("type").takeIf { !live && showType }, r.label("year"), with.takeIf { it.isNotEmpty() }?.let { "w/ $it" })
                     .filter(String::isNotBlank).joinToString(" · "), 12.sp, Ink.muted, lines = 2, modifier = if (openBand != null) Modifier.clickable(onClick = openBand) else Modifier)
+                if (app.stars.containsKey(key)) DownloadCaption(app, r)
                 if (embed == null) T(if (url.isNotEmpty()) "open link ↗" else "no stream available", 11.sp, Ink.dim)
             }
             if (saving) CircularProgressIndicator(Modifier.size(14.dp), Ink.muted, strokeWidth = 1.5.dp)
@@ -584,7 +586,8 @@ data class Preview(val band: Band, val record: JSONObject, val play: (Int) -> Un
 
 @Composable private fun AlbumScreen(app: CatalogueActivity, preview: Preview, open: (String) -> Unit) {
     val release = remember(preview) { app.releaseFor(preview.band, preview.record, false) } ?: return
-    val titles by produceState<List<String>?>(null, preview) {
+    val downloaded = app.downloads[release.key] == "Saved"
+    val titles by produceState<List<String>?>(null, preview, downloaded) {
         val listed = release.embed.rows("chapters").map { it.label("t") }
         value = when {
             Library.saved(app, release) -> runCatching {
@@ -635,12 +638,13 @@ data class Preview(val band: Band, val record: JSONObject, val play: (Int) -> Un
                     }
                 }
             }
+            DownloadSummary(app, release, app.stars.containsKey(preview.record.label("key")))
             SectionTitle("tracks")
             if (titles == null) CircularProgressIndicator(Modifier.size(24.dp), color = Ink.ink)
             else if (titles.isNullOrEmpty()) T("Track list unavailable", color = Ink.muted)
         }
         itemsIndexed(titles.orEmpty()) { i, title ->
-            TrackRow(i, title, i == index, playing) { preview.play(i) }
+            TrackRow(i, title, i == index, playing, downloaded, DownloadService.progress[release.key], titles.orEmpty().size) { preview.play(i) }
         }
     }
 }

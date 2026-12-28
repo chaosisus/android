@@ -8,6 +8,8 @@ New releases uses catalogue release dates and falls back to the year when the da
 
 If you’re switching from a debug build to a signed release, export your bookmarks from Saved before uninstalling the old app. Import them from Saved after installing the release. You’ll need to download offline audio again.
 
+Importing bookmarks queues missing downloads immediately. Saved shows each album’s progress and marks completed downloads. Single-file albums share one download across all chapters. The backup contains bookmarks only.
+
 ## Build a local APK
 
 Use JDK 17, Android SDK 35 and Hugo 0.164.0. Set `ANDROID_HOME` to your SDK directory and put `hugo` on your `PATH`.
@@ -29,7 +31,9 @@ GitHub Actions runs the JVM tests and builds an unsigned release APK against the
 
 `./gradlew assembleRelease` builds an unsigned APK. To sign locally, run `./gradlew assembleRelease -PsignRelease`. Gradle reads the PKCS#12 keystore `release.p12` (alias `chaos`) and its single-line `password` file from `~/.config/chaosis/android-release/`. Keep both files private and back them up securely. Updates require the same signing key.
 
-For each stable release, increment both Android version fields and add a Fastlane changelog named after the version code. Use a matching `v<versionName>` tag. Attach the signed release APK as `chaos-is-us.apk` to the GitHub release. The website reads the latest release and links to its single APK. Obtainium tracks the repository. Check the signing certificate against the previous release before publishing.
+For each stable release, increment both Android version fields and add a Fastlane changelog named after the version code. Use a matching `v<versionName>` tag. Pushing the tag runs the tests and unsigned build. A separate GitHub Actions job checks the package, tag, changelog and increasing version code, signs the APK and verifies its certificate against the latest published APK. It then publishes `chaos-is-us.apk`, its SHA-256 checksum and the changelog. About and Obtainium read the GitHub release.
+
+The signing job uses the repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of the existing PKCS#12 file) and `ANDROID_KEYSTORE_PASSWORD`. Restrict workflow edits and release tags to trusted maintainers. The local signing key remains necessary for recovery.
 
 ## Tests
 

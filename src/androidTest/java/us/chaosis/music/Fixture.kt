@@ -16,6 +16,7 @@ class Fixture : Dispatcher() {
         start()
     }
     @Volatile var fail = false
+    @Volatile var holdLastTrack: java.util.concurrent.CountDownLatch? = null
     val catalogue = JSONArray()
 
     init {
@@ -39,6 +40,7 @@ class Fixture : Dispatcher() {
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.requestUrl!!.encodedPath.removePrefix("/")
         if (fail) return MockResponse().setResponseCode(503)
+        if (path == "Last.wav") holdLastTrack?.await(15, TimeUnit.SECONDS)
         if (path.endsWith(".wav")) {
             val size = 8000 * 2 * 15
             val wav = Buffer().writeUtf8("RIFF").writeIntLe(size + 36).writeUtf8("WAVEfmt ")

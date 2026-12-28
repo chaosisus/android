@@ -109,6 +109,8 @@ class CatalogueActivity : ComponentActivity() {
         override fun onPlaybackStateChanged(state: Int) {
             val p = player ?: return
             val current = release ?: return
+            if (state == Player.STATE_BUFFERING && !resolving && p.playWhenReady &&
+                switchToDownload(p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex, p.currentPosition)) return
             // Clearing a queue can synchronously report ENDED. Only advance a loaded record.
             if (state == Player.STATE_ENDED && p.playbackState == state && !resolving &&
                 p.currentMediaItem?.mediaId == current.key && p.playerError == null &&
@@ -131,6 +133,7 @@ class CatalogueActivity : ComponentActivity() {
             stars[key] = JSONObject().put("key", key).put("slug", b.slug).put("title", r.label("title")).put("at", System.currentTimeMillis())
             release?.let { pin(it) }
         } else release?.let { rel ->
+            if (bookmarkedReleases().any { it.second.key == rel.key }) return@let
             DownloadService.cancel(rel)
             lifecycleScope.launch(Dispatchers.IO) {
                 Library.release(this@CatalogueActivity, rel.key)
@@ -139,7 +142,7 @@ class CatalogueActivity : ComponentActivity() {
         }
         persist()
     }
-    private fun pin(r: Release) = startService(Intent(this, DownloadService::class.java).putExtra("release", r.json().toString()))
+    fun pin(r: Release) = startService(Intent(this, DownloadService::class.java).putExtra("release", r.json().toString()))
     fun isKept(b: Band, r: JSONObject) = releaseFor(b, r, false)?.let { Library.isKept(this, it.key) } == true
 
     fun releaseFor(b: Band, row: JSONObject, live: Boolean): Release? {
@@ -153,13 +156,36 @@ class CatalogueActivity : ComponentActivity() {
 
     /** Earlier versions kept every played record; keep only bookmarked ones and move the rest to the cache. */
     private fun migrate() {
-        val keep = stars.values.mapNotNull { star ->
-            val band = bandIndex[star.label("slug")] ?: return@mapNotNull null
-            band.records.firstOrNull { it.label("key") == star.label("key") }?.let { releaseFor(band, it, false) }
-        }.associateBy { it.key }
+        val releases = bookmarkedReleases()
+        val keep = releases.map { it.second.key }.toSet()
         java.io.File(filesDir, "music").listFiles().orEmpty().filter { it.isDirectory && it.name !in keep && !it.name.endsWith(".partial") }.forEach { Library.release(this, it.name) }
-        keep.values.filterNot { Library.isKept(this, it.key) }.forEach { runOnUiThread { pin(it) } }
+        queueMissing(releases)
     }
+
+    private fun bookmarkedReleases() = stars.values.mapNotNull { star ->
+        val band = bandIndex[star.label("slug")] ?: return@mapNotNull null
+        val key = star.label("key")
+        val record = band.records.firstOrNull { it.label("key") == key } ?: return@mapNotNull null
+        releaseFor(band, record, false)?.let { key to it }
+    }
+
+    private fun queueMissing(releases: List<Pair<String, Release>>) {
+        releases.distinctBy { it.second.key }.forEach { (key, r) ->
+            if (Library.isKept(this, r.key)) {
+                runOnUiThread { downloads[r.key] = "Saved" }
+            } else if (!DownloadService.saving(r.key)) runOnUiThread {
+                if (!isDestroyed && stars.containsKey(key)) pin(r)
+            }
+        }
+    }
+
+    internal fun importBookmarks(rows: JSONArray) {
+        merge(rows)
+        persist()
+        val releases = bookmarkedReleases()
+        lifecycleScope.launch(Dispatchers.IO) { queueMissing(releases) }
+    }
+
     val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch {
             try {
@@ -169,8 +195,7 @@ class CatalogueActivity : ComponentActivity() {
                         JSONArray(it.readUtf8())
                     }
                 }
-                merge(rows)
-                persist()
+                importBookmarks(rows)
                 message("Bookmarks imported")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message("Couldn’t import bookmarks") }
@@ -324,8 +349,20 @@ class CatalogueActivity : ComponentActivity() {
     }
     fun trackTitles() = chapters.map { it.second }.ifEmpty { playback.titles }
     fun trackIndex(pos: Long) = chapters.takeIf { it.isNotEmpty() }?.let { c -> c.indexOfLast { it.first <= pos }.coerceAtLeast(0) } ?: playback.index
+    // A stream may still be queued when its offline download finishes.
+    private fun switchToDownload(track: Int, position: Long? = null): Boolean {
+        val r = release ?: return false
+        val p = player ?: return false
+        if (p.currentMediaItem?.mediaMetadata?.extras?.getBoolean("offline") == true) return false
+        if (downloads[r.key] != "Saved" || !Library.saved(this, r)) return false
+        startRelease(r, track, position)
+        return true
+    }
+
     fun jump(i: Int) {
         val p = player ?: return
+        val index = if (i in 0 until p.mediaItemCount) p.getMediaItemAt(i).playlistIndex ?: i else i
+        if (switchToDownload(index)) return
         val c = chapters
         if (c.isNotEmpty()) c.getOrNull(i)?.let { p.seekTo(it.first) } else p.seekTo(i, 0)
         p.play()
@@ -334,6 +371,9 @@ class CatalogueActivity : ComponentActivity() {
         val p = player ?: return
         val c = chapters
         if (c.isEmpty()) {
+            val current = p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex
+            if (step > 0 && p.hasNextMediaItem() && switchToDownload(current + 1)) return
+            if (step < 0 && switchToDownload(if (p.currentPosition > 3000) current else (current - 1).coerceAtLeast(0))) return
             when {
                 step <= 0 -> p.seekToPrevious()
                 // More tracks may still be loading from a YouTube playlist.
@@ -345,7 +385,7 @@ class CatalogueActivity : ComponentActivity() {
         val i = trackIndex(p.currentPosition)
         val target = if (step < 0 && p.currentPosition - c[i].first > 3000) i else i + step
         when {
-            target in c.indices -> p.seekTo(c[target].first)
+            target in c.indices -> if (!switchToDownload(target)) p.seekTo(c[target].first)
             step < 0 -> p.seekTo(0)
             else -> playNext()
         }
@@ -401,7 +441,7 @@ class CatalogueActivity : ComponentActivity() {
             p.playerError != null -> startRelease(current, p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex, p.currentPosition)
             p.mediaItemCount == 0 -> startRelease(current, prefs.getInt("index", 0), prefs.getLong("position", 0))
             p.isPlaying -> p.pause()
-            else -> p.play()
+            else -> if (!switchToDownload(p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex, p.currentPosition)) p.play()
         }
     }
 
@@ -416,12 +456,11 @@ class CatalogueActivity : ComponentActivity() {
                 val local = Library.saved(this@CatalogueActivity, r)
                 val parts = if (local) null else retryStream { Library.youtubeParts(this@CatalogueActivity, r) }
                 val selected = if (parts == null) 0 else track.coerceIn(0, parts.lastIndex)
-                val tracks = retryStream {
-                    when {
-                        local -> Library.local(this@CatalogueActivity, r)
-                        parts != null -> listOf(Library.youtubeTrack(this@CatalogueActivity, r, parts[selected]))
-                        else -> Library.online(this@CatalogueActivity, r)
-                    }
+                val tracks = if (local) withContext(Dispatchers.IO) {
+                    Library.local(this@CatalogueActivity, r)
+                } else retryStream {
+                    if (parts != null) listOf(Library.youtubeTrack(this@CatalogueActivity, r, parts[selected]))
+                    else Library.online(this@CatalogueActivity, r)
                 }
                 check(tracks.isNotEmpty())
                 val p = withContext(Dispatchers.IO) { connection.get() }

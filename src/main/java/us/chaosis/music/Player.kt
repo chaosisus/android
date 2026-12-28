@@ -39,8 +39,8 @@ private fun status(app: CatalogueActivity, r: Release) = when {
     app.notice.isNotEmpty() -> app.notice
     app.resolving -> "loading record…"
     app.playback.error != null -> app.playback.error!!
-    Library.isKept(app, r.key) -> ""
-    else -> when (val s = app.downloads[r.key]) { null -> "streaming"; "Saving" -> "downloading…"; "Saved" -> "bookmark to keep this copy"; else -> s }
+    app.downloads.containsKey(r.key) -> ""
+    else -> "streaming"
 }
 
 /** Start and end (ms) of the current track: a chapter of a single video, or the whole media item. */
@@ -164,6 +164,7 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
                 Icon(if (pb.repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, "repeat", tint = if (pb.repeat != Player.REPEAT_MODE_OFF) Ink.green else Ink.muted)
             }
         }
+        DownloadSummary(app, r, record != null && app.stars.containsKey(record.label("key")))
         val s = status(app, r)
         if (s.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.CloudDownload, null, Modifier.size(15.dp), tint = Ink.muted)
@@ -178,14 +179,15 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
         if (titles.size > 1) {
             SectionTitle("tracks")
             titles.forEachIndexed { i, title ->
-                TrackRow(i, title, i == index, pb.playing) { app.jump(i) }
+                TrackRow(i, title, i == index, pb.playing, app.downloads[r.key] == "Saved", DownloadService.progress[r.key], titles.size) { app.jump(i) }
             }
         }
         Spacer(Modifier.height(30.dp))
     }
 }
 
-@Composable fun TrackRow(index: Int, title: String, selected: Boolean, playing: Boolean, onClick: () -> Unit) {
+@Composable fun TrackRow(index: Int, title: String, selected: Boolean, playing: Boolean,
+                         downloaded: Boolean, progress: DownloadProgress?, count: Int, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(28.dp)) {
@@ -193,5 +195,45 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
             else T("${index + 1}", 12.sp, if (selected) Ink.green else Ink.dim)
         }
         T(title, 14.sp, if (selected) Ink.green else Ink.ink, bold = selected, lines = 3, modifier = Modifier.weight(1f))
+        val current = progress?.takeIf { it.total == count }
+        when {
+            downloaded -> Icon(Icons.Filled.DownloadDone, "downloaded", Modifier.size(16.dp), tint = Ink.green)
+            current != null && index + 1 < current.track ->
+                Icon(Icons.Filled.Check, "track complete", Modifier.size(16.dp), tint = Ink.green)
+            current != null && index + 1 == current.track -> {
+                if (current.percent == null) CircularProgressIndicator(Modifier.size(16.dp), color = Ink.green, strokeWidth = 2.dp)
+                else T("${current.percent}%", 12.sp, Ink.green)
+            }
+        }
+    }
+}
+
+@Composable fun DownloadCaption(app: CatalogueActivity, record: org.json.JSONObject) {
+    val key = record.optJSONObject("listen")?.label("_offline") ?: return
+    val label = downloadLabel(app, key) ?: return
+    T(label, 11.sp, if (label == "Download failed") Ink.red else Ink.green, lines = 2)
+}
+
+@Composable fun DownloadSummary(app: CatalogueActivity, release: Release, saved: Boolean) {
+    if (!saved) return
+    val key = release.key
+    val label = downloadLabel(app, key) ?: return
+    val progress = DownloadService.progress[key]
+    val failed = label == "Download failed"
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (label == "Downloaded") Icons.Filled.DownloadDone else Icons.Filled.CloudDownload,
+            null, Modifier.size(16.dp), tint = if (failed) Ink.red else Ink.green)
+        Spacer(Modifier.width(6.dp))
+        T(label, 12.sp, if (failed) Ink.red else Ink.green, modifier = Modifier.weight(1f))
+        if (failed) TextButton({ app.pin(release) }) { T("Retry", 12.sp) }
+        else if (progress?.total != 1) progress?.albumFraction?.let {
+            T("${(it * 100).toInt()}% overall", 11.sp, Ink.muted)
+        }
+    }
+    if (app.downloads[key] == "Saving") {
+        val fraction = progress?.albumFraction
+        val bar = Modifier.fillMaxWidth().height(3.dp)
+        if (fraction == null) LinearProgressIndicator(bar, color = Ink.green, trackColor = Ink.line)
+        else LinearProgressIndicator({ fraction }, bar, color = Ink.green, trackColor = Ink.line, drawStopIndicator = {})
     }
 }

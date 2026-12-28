@@ -109,6 +109,15 @@ class CatalogueTest {
         assertNotEquals(release.key, release.copy(url = "https://example.test/2").key)
     }
 
+    @Test fun fileProgressDistinguishesAlbumAndTrackCompletion() {
+        val state = DownloadProgress.youtube("offline:/files/music/00002.webm:3: 25.0%", null)!!
+        assertEquals("Track 2 of 3 · 25%", state.label)
+        assertEquals(1.25f / 3, state.albumFraction)
+        assertEquals(0.5f, DownloadProgress.youtube("offline:00001.m4a:NA:50%", 1)!!.albumFraction)
+        assertNull(DownloadProgress.youtube("offline:00001.m4a:NA:50%", null)!!.albumFraction)
+        assertNull(DownloadProgress.youtube("unrelated log", 1))
+    }
+
     @Test fun artworkUsesHostThumbnailSizes() {
         assertEquals("https://f4.bcbits.com/img/a1_4.jpg", Images.sized("https://f4.bcbits.com/img/a1_2.jpg", 200))
         assertEquals("https://i.ytimg.com/vi/abc/hqdefault.jpg", Images.sized("https://i.ytimg.com/vi/abc/maxresdefault.jpg", 160))

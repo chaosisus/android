@@ -27,7 +27,10 @@ data class Track(val title: String, val uri: Uri, val headers: Map<String,String
     fun item(release: Release, playlistIndex: Int? = null) = MediaItem.Builder().setMediaId(release.key).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setArtist(release.band).setTitle(title).setAlbumTitle(release.title)
             .apply {
-                playlistIndex?.let { setExtras(android.os.Bundle().apply { putInt("playlistIndex", it) }) }
+                setExtras(android.os.Bundle().apply {
+                    putBoolean("offline", uri.scheme == "file")
+                    playlistIndex?.let { putInt("playlistIndex", it) }
+                })
                 if (release.cover.isNotEmpty()) setArtworkUri(Uri.parse(Images.sized(release.cover, 700))) }.build()).build()
 }
 
@@ -157,9 +160,12 @@ object Library {
 
     class Cancelled : Exception("Cancelled")
 
-    private fun saveDirect(context: Context, release: Release, stage: File, cancelled: () -> Boolean): JSONArray {
+    private fun saveDirect(context: Context, release: Release, stage: File, progress: (DownloadProgress) -> Unit, cancelled: () -> Boolean): JSONArray {
         val manifest = JSONArray()
-        online(context, release, download = true).forEachIndexed { i, track ->
+        val tracks = online(context, release, download = true)
+        tracks.forEachIndexed { i, track ->
+            if (cancelled()) throw Cancelled()
+            progress(DownloadProgress(i + 1, tracks.size, null))
             val extension = if (release.source == "archive") track.uri.lastPathSegment!!.substringAfterLast('.') else "mp3"
             val audio = File(stage, "track-$i.$extension")
             val connection = URL(track.uri.toString()).openConnection() as HttpURLConnection
@@ -168,13 +174,27 @@ object Library {
                 connection.readTimeout = 30000
                 check(connection.responseCode in 200..299) { "Bandcamp returned HTTP ${connection.responseCode}" }
                 check(connection.contentType?.startsWith("text/") != true) { "Bandcamp returned a page instead of audio" }
+                val expected = connection.contentLengthLong
                 connection.inputStream.use { input -> audio.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    while (true) { if (cancelled()) throw Cancelled(); val n = input.read(buffer); if (n < 0) break; output.write(buffer, 0, n) }
+                    var bytes = 0L
+                    var last = -1
+                    while (true) {
+                        if (cancelled()) throw Cancelled()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        bytes += n
+                        if (expected > 0) {
+                            val percent = (bytes * 100 / expected).toInt().coerceAtMost(99)
+                            if (percent != last) progress(DownloadProgress(i + 1, tracks.size, percent))
+                            last = percent
+                        }
+                    }
                 } }
-                val expected = connection.contentLengthLong
                 check(audio.length() > 0 && (expected < 0 || expected == audio.length())) { "Incomplete audio download" }
                 manifest.put(JSONArray(listOf(track.title, audio.name)))
+                progress(DownloadProgress(i + 1, tracks.size, 100))
             } finally {
                 connection.disconnect()
             }
@@ -182,12 +202,20 @@ object Library {
         return manifest
     }
 
-    private fun saveYouTube(context: Context, release: Release, stage: File, cancelled: () -> Boolean): JSONArray {
+    private fun saveYouTube(context: Context, release: Release, stage: File, progress: (DownloadProgress) -> Unit, cancelled: () -> Boolean): JSONArray {
         val req = request(context, release).apply {
             addOption("-o", File(stage, "%(autonumber)05d.%(ext)s").absolutePath)
             addOption("--write-info-json")
+            addOption("--newline")
+            addOption("--progress-template", "download:offline:%(progress.filename)s:%(info.playlist_count)s:%(progress._percent_str)s")
         }
-        runCatching { YoutubeDL.execute(req, release.key) }.onFailure { if (cancelled()) throw Cancelled() else throw it }
+        val count = release.embed.optJSONArray("videos")?.length()
+            ?: if (Uri.parse(release.url).path == "/playlist") null else 1
+        runCatching {
+            YoutubeDL.execute(req, release.key) { _, _, line ->
+                DownloadProgress.youtube(line, count)?.let(progress)
+            }
+        }.onFailure { if (cancelled()) throw Cancelled() else throw it }
         val files = stage.listFiles().orEmpty()
         val manifest = JSONArray()
         for (info in files.filter { it.name.endsWith(".info.json") }.sortedBy { it.name }) {
@@ -202,7 +230,7 @@ object Library {
 
     fun cancel(release: Release) { runCatching { YoutubeDL.destroyProcessById(release.key) } }
 
-    fun download(context: Context, release: Release, cancelled: () -> Boolean) {
+    fun download(context: Context, release: Release, progress: (DownloadProgress) -> Unit = {}, cancelled: () -> Boolean) {
         if (cancelled()) throw Cancelled()
         if (keep(context, release.key)) return
         val dest = kept(context, release.key)
@@ -211,8 +239,8 @@ object Library {
         stage.deleteRecursively()
         check(stage.mkdirs()) { "Could not create download folder" }
         try {
-            val manifest = if (release.source != "youtube") saveDirect(context, release, stage, cancelled)
-                else saveYouTube(context, release, stage, cancelled)
+            val manifest = if (release.source != "youtube") saveDirect(context, release, stage, progress, cancelled)
+                else saveYouTube(context, release, stage, progress, cancelled)
             if (cancelled()) throw Cancelled()
             check(manifest.length() > 0) { "No tracks downloaded" }
             File(stage, "tracks.json").writeText(manifest.toString())

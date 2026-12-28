@@ -54,9 +54,74 @@ jobs:
           git -C ../site rev-parse HEAD
           ./gradlew --no-daemon testReleaseUnitTest assembleRelease
           unzip -t build/outputs/apk/release/*-unsigned.apk assets/app.json assets/about.md
+          mkdir -p ../package
+          cp build/outputs/apk/release/*-unsigned.apk ../package/unsigned.apk
+          cp -r fastlane/metadata/android/en-US/changelogs ../package/
       - uses: actions/upload-artifact@v7
         with:
           name: android-unsigned
-          path: android/build/outputs/apk/release/*-unsigned.apk
+          path: package/
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: android-release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-unsigned
+      - name: Check release version and changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
+          info=$("$tools/aapt" dump badging unsigned.apk | sed -n '1p')
+          [[ "$info" == "package: name='us.chaosis.music' "* ]]
+          [[ "$info" == *"versionName='${GITHUB_REF_NAME#v}' "* ]]
+          code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$info")
+          test -s "changelogs/$code.txt"
+          sed 's/^/- /' "changelogs/$code.txt" > notes.md
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --output previous.apk
+          previous=$("$tools/aapt" dump badging previous.apk | sed -n "1s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          [[ -n "$previous" && "$code" -gt "$previous" ]]
+      - name: Sign and verify against the published certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias chaos \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out chaos-is-us.apk unsigned.apk
+          unset ANDROID_KEYSTORE_PASSWORD
+          certificate() {
+            "$tools/apksigner" verify --print-certs "$1" | grep 'certificate SHA-256 digest:'
+          }
+          old=$(certificate previous.apk)
+          new=$(certificate chaos-is-us.apk)
+          [[ -n "$old" && "$old" == "$new" ]]
+          sha256sum chaos-is-us.apk > chaos-is-us.apk.sha256
+      - name: Publish signed APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "chaos is...us ${GITHUB_REF_NAME#v} for Android" --notes-file notes.md \
+            chaos-is-us.apk chaos-is-us.apk.sha256
