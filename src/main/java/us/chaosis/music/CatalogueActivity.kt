@@ -11,7 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -62,6 +64,7 @@ class Playback {
     var index by mutableIntStateOf(0)
     var titles by mutableStateOf<List<String>>(emptyList())
     var duration by mutableLongStateOf(0L)
+    var hasNext by mutableStateOf(false)
     var shuffle by mutableStateOf(false)
     var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
     var error by mutableStateOf<String?>(null)
@@ -73,6 +76,7 @@ class Playback {
         index = p.currentMediaItemIndex
         titles = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaMetadata.title?.toString().orEmpty() }
         duration = p.duration.coerceAtLeast(0)
+        hasNext = p.hasNextMediaItem()
         shuffle = p.shuffleModeEnabled
         repeat = p.repeatMode
         error = p.playerError?.let { "Playback failed" }
@@ -174,7 +178,10 @@ class CatalogueActivity : ComponentActivity() {
             if (Library.isKept(this, r.key)) {
                 runOnUiThread { downloads[r.key] = "Saved" }
             } else if (!DownloadService.saving(r.key)) runOnUiThread {
-                if (!isDestroyed && stars.containsKey(key)) pin(r)
+                if (isDestroyed || !stars.containsKey(key)) return@runOnUiThread
+                // A catalogue refresh can finish after Android has stopped the activity.
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) pin(r)
+                else pendingDownloads[key] = r
             }
         }
     }
@@ -252,6 +259,20 @@ class CatalogueActivity : ComponentActivity() {
         if (uri.scheme in setOf("http", "https", "mailto")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }.onFailure { message("Couldn’t open the link") }
     }
 
+    private val refreshes = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    private val pendingDownloads = mutableMapOf<String, Release>()
+
+    override fun onStart() {
+        super.onStart()
+        if (pendingDownloads.isNotEmpty()) {
+            val pending = pendingDownloads.toList()
+            pendingDownloads.clear()
+            lifecycleScope.launch(Dispatchers.IO) { queueMissing(pending) }
+        }
+        refreshes.trySend(Unit)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -276,7 +297,10 @@ class CatalogueActivity : ComponentActivity() {
         }, { runOnUiThread(it) })
         lifecycleScope.launch {
             load(withContext(Dispatchers.IO) { Catalogue.initial(this@CatalogueActivity) })
-            withContext(Dispatchers.IO) { Catalogue.refresh(this@CatalogueActivity) }?.let { load(it) }
+            // Serialize foreground checks behind the initial load and any in-flight refresh.
+            for (request in refreshes) {
+                withContext(Dispatchers.IO) { Catalogue.refresh(this@CatalogueActivity) }?.let { load(it) }
+            }
         }
         setContent { ChaosUi(this) }
     }
@@ -371,9 +395,13 @@ class CatalogueActivity : ComponentActivity() {
         val p = player ?: return
         val c = chapters
         if (c.isEmpty()) {
-            val current = p.currentMediaItem?.playlistIndex ?: p.currentMediaItemIndex
-            if (step > 0 && p.hasNextMediaItem() && switchToDownload(current + 1)) return
-            if (step < 0 && switchToDownload(if (p.currentPosition > 3000) current else (current - 1).coerceAtLeast(0))) return
+            // Media3 resolves repeat and shuffle before we map the queue to the saved album.
+            val target = when {
+                step > 0 -> p.nextMediaItemIndex
+                p.currentPosition > p.maxSeekToPreviousPosition -> p.currentMediaItemIndex
+                else -> p.previousMediaItemIndex
+            }
+            if (target != C.INDEX_UNSET && switchToDownload(p.getMediaItemAt(target).playlistIndex ?: target)) return
             when {
                 step <= 0 -> p.seekToPrevious()
                 // More tracks may still be loading from a YouTube playlist.

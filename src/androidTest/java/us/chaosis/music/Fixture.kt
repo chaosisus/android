@@ -55,6 +55,7 @@ class Fixture : Dispatcher() {
         track(path)
         if (path == "Partial") tracks.put(JSONObject().put("title", "Unavailable"))
         if (path == "Multi") track("Last")
+        if (path == "Shuffle") repeat(5) { track("Song$it") }
         val data = JSONObject().put("trackinfo", tracks)
         return MockResponse().setHeader("Content-Type", "text/html")
             .setBody("<div data-tralbum='$data'></div>")

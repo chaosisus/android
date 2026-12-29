@@ -62,6 +62,7 @@ class Filters {
     val discovery = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var bandOrder by remember { mutableStateOf<List<Band>?>(null) }
     val filters = remember { Filters() }
+    val listings = rememberShowListings(app, tab == "shows")
     val bands = app.bands
     val matches by produceState(bands, bands, filters.query, filters.country, filters.status, filters.decade, filters.sort, filters.reversed) {
         kotlinx.coroutines.delay(if (filters.query.isEmpty()) 0 else 120)
@@ -86,6 +87,7 @@ class Filters {
                     when {
                         b != null -> BandPage(app, b, if (stack.size == 1) bandOrder else null, back = { stack.removeAt(stack.lastIndex) }, open = open)
                         key == "tab:search" -> Search(app, filters, state, matches, open)
+                        key == "tab:shows" -> discovery.SaveableStateProvider("shows") { Shows(app, listings, open) }
                         key == "tab:saved" -> Saved(app, open)
                         key == "tab:discover" -> discovery.SaveableStateProvider("discover") {
                             Discover(app, active = !playerOpen && app.preview == null && stack.isEmpty(), showPlayer = { playerOpen = true }) { slug, order ->
@@ -120,6 +122,7 @@ class Filters {
         HorizontalDivider(color = Ink.line)
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(58.dp)) {
             listOf(Triple("discover", Icons.Outlined.Explore, Icons.Filled.Explore), Triple("search", Icons.Outlined.Search, Icons.Filled.Search),
+                Triple("shows", Icons.Outlined.Event, Icons.Filled.Event),
                 Triple("saved", Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark)).forEach { (name, off, on) ->
                 val selected = tab == name
                 Column(Modifier.weight(1f).fillMaxHeight().clickable { select(name) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -142,6 +145,8 @@ class Filters {
 }
 
 // ---------- discover ----------
+
+internal fun discoveryCardWidth(width: androidx.compose.ui.unit.Dp) = (width - 28.dp) / 2.5f
 
 internal class Shelf(val title: String, val bands: List<Band> = emptyList(), val records: List<Pair<Band, JSONObject>> = emptyList()) {
     val size get() = bands.size + records.size
@@ -249,7 +254,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                 items(selected.size) { i -> DiscoveryCard(app, selected, i, Modifier.fillMaxWidth(), open) }
             }
         } else BoxWithConstraints(Modifier.fillMaxSize()) {
-            val width = (maxWidth - 28.dp) / 2.5f
+            val width = discoveryCardWidth(maxWidth)
             LazyColumn(state = if (records) recordScroll else bandScroll, contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (bands.isEmpty()) items(3) { SkeletonRail() }
                 items(rows.filter { it.size > 0 }, key = { it.title }) { row ->

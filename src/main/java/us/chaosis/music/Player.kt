@@ -58,7 +58,7 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
     val loading = app.resolving || pb.buffering
     val titles = app.trackTitles()
     val index = app.trackIndex(pos)
-    val more = index < titles.lastIndex || remember(r, app.upcoming, app.bands, app.history.firstOrNull()) { app.upNext() } != null
+    val more = index < titles.lastIndex || (app.chapters.isEmpty() && pb.hasNext) || remember(r, app.upcoming, app.bands, app.history.firstOrNull()) { app.upNext() } != null
     Column(Modifier.fillMaxWidth().background(Ink.card)) {
         HorizontalDivider(color = Ink.line)
         Row(Modifier.fillMaxWidth().clickable(onClick = expand).pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -12) expand() } }
@@ -157,7 +157,7 @@ private fun span(app: CatalogueActivity, pos: Long): Pair<Long, Long> {
             IconButton({ p?.shuffleModeEnabled = !pb.shuffle }) { Icon(Icons.Filled.Shuffle, "shuffle", tint = if (pb.shuffle) Ink.green else Ink.muted) }
             IconButton({ app.skip(-1) }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipPrevious, "previous", Modifier.size(38.dp), tint = Ink.ink) }
             RoundPlay(pb.playing, app.resolving || pb.buffering, 70.dp) { app.togglePlayback() }
-            IconButton({ app.skip(1) }, Modifier.size(56.dp), enabled = index < titles.lastIndex || pb.shuffle || next != null) {
+            IconButton({ app.skip(1) }, Modifier.size(56.dp), enabled = index < titles.lastIndex || (app.chapters.isEmpty() && pb.hasNext) || next != null) {
                 Icon(Icons.Filled.SkipNext, "next", Modifier.size(38.dp), tint = Ink.ink)
             }
             IconButton({ p?.repeatMode = when (pb.repeat) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF } }) {

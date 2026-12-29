@@ -228,6 +228,60 @@ class PlaybackTest {
         ui.runOnIdle { app.star(alpha, multi) }
     }
 
+    @Test fun nextWrapsToFirstDownloadedTrack() = skipAfterDownload(1, 1, "Multi")
+
+    @Test fun previousWrapsToLastDownloadedTrack() = skipAfterDownload(0, -1, "Last")
+
+    @Test fun shuffleUsesPlayerOrderAfterDownload() = skipAfterDownload(0, 1, null)
+
+    private fun skipAfterDownload(start: Int, step: Int, expected: String?) {
+        val shuffle = expected == null
+        val album = if (shuffle) "Shuffle" else "Multi"
+        val multi = JSONObject(first.toString())
+        multi.getJSONObject("listen").put("url", fixture.server.url("/$album").toString())
+        val release = app.releaseFor(alpha, multi, false)!!
+        ui.runOnIdle { app.play(alpha, multi, false, start) }
+        playing(if (start == 0) album else "Last")
+        ui.runOnIdle {
+            app.player!!.pause()
+            app.player!!.shuffleModeEnabled = shuffle
+            app.player!!.repeatMode = Player.REPEAT_MODE_ALL
+            app.star(alpha, multi)
+        }
+        try {
+            await { app.downloads[release.key] == "Saved" && !DownloadService.saving(release.key) }
+            val title = expected ?: ui.runOnIdle {
+                val player = app.player!!
+                assertTrue(player.shuffleModeEnabled)
+                player.getMediaItemAt(player.nextMediaItemIndex).mediaMetadata.title.toString()
+            }
+            if (step > 0) ui.onNodeWithContentDescription("next track").assertIsEnabled().performClick()
+            else ui.runOnIdle { app.skip(step) }
+            await { app.player!!.currentMediaItem?.mediaMetadata?.extras?.getBoolean("offline") == true }
+            ui.runOnIdle { assertEquals(title, app.player!!.currentMediaItem!!.mediaMetadata.title.toString()) }
+        } finally {
+            ui.runOnIdle {
+                app.player!!.repeatMode = Player.REPEAT_MODE_OFF
+                app.player!!.shuffleModeEnabled = false
+                app.star(alpha, multi)
+            }
+        }
+    }
+
+    @Test fun missingBookmarkWaitsForForeground() {
+        val release = app.releaseFor(alpha, first, false)!!
+        val rows = org.json.JSONArray("""[{"slug":"Alpha","key":"First","title":"First","at":1}]""")
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { app.importBookmarks(rows) }
+            assertNull(fixture.server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        await { Library.isKept(app, release.key) && app.downloads[release.key] == "Saved" }
+        ui.runOnIdle { app.star(alpha, first) }
+    }
+
     @Test fun trackSelectionUsesDownloadEvenWhenTheQueueStartedOnline() {
         val multi = JSONObject(first.toString())
         multi.getJSONObject("listen").put("url", fixture.server.url("/Multi").toString())

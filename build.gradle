@@ -29,9 +29,10 @@ android {
         applicationId 'us.chaosis.music'
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '0.8'
+        versionCode 9
+        versionName '0.9'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        resValue 'string', 'shows_url', 'https://raw.githubusercontent.com/chaosisus/site/main/data/gig.json'
         resValue 'string', 'catalogue_url', 'https://chaosis.us/app.json'
         // Phones are arm64; the x86_64 emulator runs it through its ARM translation.
         ndk { abiFilters 'arm64-v8a' }

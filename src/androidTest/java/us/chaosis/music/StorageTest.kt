@@ -74,6 +74,37 @@ class StorageTest {
         }
     }
 
+    @Test fun showsUseCachedJsonWhenUnchangedOfflineOrInvalid() {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "shows").toFile()
+        try {
+            val feed = JsonFeed(dir, "gig.json", ::parseShows)
+            assertNull(feed.cached())
+            val url = MockWebServer().use { server ->
+                val url = server.url("/gig.json").toString()
+                val json = """[{"date":"2027-01-23","city":"London","country":"UK","lat":51.5,"lon":-0.1,
+                    "venue":"Hall","bands":["one"]}]"""
+                server.enqueue(MockResponse().setBody(json).setHeader("ETag", "v1"))
+                assertEquals("Hall", feed.refresh(url)!!.single().venue)
+                assertNull(server.takeRequest().getHeader("If-None-Match"))
+                server.enqueue(MockResponse().setResponseCode(304))
+                assertNull(feed.refresh(url))
+                assertEquals("v1", server.takeRequest().getHeader("If-None-Match"))
+                server.enqueue(MockResponse().setBody("[{}]").setHeader("ETag", "bad"))
+                assertTrue(runCatching { feed.refresh(url) }.isFailure)
+                assertEquals("Hall", feed.cached()!!.single().venue)
+                server.takeRequest()
+                server.enqueue(MockResponse().setBody(json.replace("Hall", "Club")).setHeader("ETag", "v2"))
+                assertEquals("Club", feed.refresh(url)!!.single().venue)
+                assertEquals("v1", server.takeRequest().getHeader("If-None-Match"))
+                url
+            }
+            assertTrue(runCatching { feed.refresh(url) }.isFailure)
+            assertEquals("Club", JsonFeed(dir, "gig.json", ::parseShows).cached()!!.single().venue)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun conditionalRefreshKeepsLastGoodCatalogue() {
         MockWebServer().use { server ->
             val url = server.url("/app.json").toString()

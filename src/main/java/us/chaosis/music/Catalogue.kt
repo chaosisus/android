@@ -7,10 +7,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 object Catalogue {
-    private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-
-    private fun copy(context: Context) = File(context.filesDir, "app.json")
-    private fun etag(context: Context) = File(context.filesDir, "app.json.etag")
+    private fun feed(context: Context) = JsonFeed(context.filesDir, "app.json") { readFeed(context, it) }
 
     private fun parse(text: String): List<Band> {
         val rows = org.json.JSONArray(text)
@@ -35,30 +32,50 @@ object Catalogue {
     private fun bundled(context: Context) =
         context.assets.open("app.json").bufferedReader().use { parse(it.readText()) }
 
-    fun initial(context: Context): List<Band> {
-        val file = copy(context)
-        if (file.isFile) {
-            runCatching { readFeed(context, file.readText()) }.onSuccess { return it }
-            file.delete()
-            etag(context).delete()
+    fun initial(context: Context): List<Band> = feed(context).cached() ?: bundled(context)
+
+    fun refresh(context: Context, url: String = context.getString(R.string.catalogue_url)): List<Band>? {
+        if (url.isBlank()) return null
+        return runCatching { feed(context).refresh(url) }.getOrNull()
+    }
+}
+
+internal class JsonFeed<T : Any>(dir: File, name: String, private val parse: (String) -> T) {
+    private val copy = File(dir, name)
+    private val tag = File(dir, "$name.etag")
+
+    fun cached(): T? {
+        if (!copy.isFile) return null
+        return runCatching { parse(copy.readText()) }.getOrElse {
+            copy.delete()
+            tag.delete()
+            null
         }
-        return bundled(context)
     }
 
-    fun refresh(context: Context, url: String = context.getString(R.string.catalogue_url)): List<Band>? = runCatching {
-        if (url.isBlank()) return null
+    // A null result means the cached copy is current. Errors leave it available offline.
+    fun refresh(url: String): T? {
         val request = Request.Builder().url(url).apply {
-            if (copy(context).isFile) etag(context).takeIf { it.isFile }?.readText()?.let { header("If-None-Match", it) }
+            if (copy.isFile && tag.isFile) header("If-None-Match", tag.readText())
         }.build()
         client.newCall(request).execute().use { response ->
-            if (response.code == 304 || !response.isSuccessful) return null
-            val body = response.body ?: return null
+            if (response.code == 304 && copy.isFile) return null
+            check(response.code == 200)
+            val body = checkNotNull(response.body)
             require(!body.source().request(16L * 1024 * 1024 + 1))
             val text = body.string()
-            val bands = readFeed(context, text)
-            File(context.filesDir, "app.json.tmp").apply { writeText(text); check(renameTo(copy(context))) }
-            response.header("ETag")?.let { etag(context).writeText(it) } ?: etag(context).delete()
-            bands
+            val value = parse(text)
+            val temp = File(copy.parentFile, "${copy.name}.tmp")
+            temp.writeText(text)
+            tag.delete()
+            check(temp.renameTo(copy))
+            response.header("ETag")?.let { tag.writeText(it) }
+            return value
         }
-    }.getOrNull()
+    }
+
+    companion object {
+        private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS).build()
+    }
 }

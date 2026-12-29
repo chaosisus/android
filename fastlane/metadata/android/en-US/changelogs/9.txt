@@ -1,0 +1,6 @@
+Find upcoming shows near you or search by city, country, venue or band.
+Browse lineups, enlarge flyers and add shows to your calendar.
+See saved show listings offline and get updates when you open Shows.
+Refresh the catalogue when you return to the app.
+Keep shuffle and repeat order when playback switches to downloaded tracks.
+Resume missing bookmark downloads when the app returns to the foreground.
