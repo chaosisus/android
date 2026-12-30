@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -59,7 +60,10 @@ class Filters {
     var tab by rememberSaveable { mutableStateOf("discover") }
     val stack = rememberSaveable(saver = listSaver<SnapshotStateList<String>, String>(save = { it.toList() }, restore = { it.toMutableStateList() })) { mutableStateListOf<String>() }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
-    val discovery = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    var discoveryRecords by rememberSaveable { mutableStateOf(false) }
+    var discoveryCategory by rememberSaveable { mutableStateOf("") }
+    val discoveryGrid = rememberLazyGridState()
+    val screenState = rememberSaveableStateHolder()
     var bandOrder by remember { mutableStateOf<List<Band>?>(null) }
     val filters = remember { Filters() }
     val listings = rememberShowListings(app, tab == "shows")
@@ -87,10 +91,11 @@ class Filters {
                     when {
                         b != null -> BandPage(app, b, if (stack.size == 1) bandOrder else null, back = { stack.removeAt(stack.lastIndex) }, open = open)
                         key == "tab:search" -> Search(app, filters, state, matches, open)
-                        key == "tab:shows" -> discovery.SaveableStateProvider("shows") { Shows(app, listings, open) }
-                        key == "tab:saved" -> Saved(app, open)
-                        key == "tab:discover" -> discovery.SaveableStateProvider("discover") {
-                            Discover(app, active = !playerOpen && app.preview == null && stack.isEmpty(), showPlayer = { playerOpen = true }) { slug, order ->
+                        key == "tab:shows" -> screenState.SaveableStateProvider("shows") { Shows(app, listings, open) }
+                        key == "tab:saved" -> screenState.SaveableStateProvider("saved") { Saved(app, open) }
+                        key == "tab:discover" -> screenState.SaveableStateProvider("discover") {
+                            Discover(app, discoveryRecords, discoveryCategory, discoveryGrid, { discoveryCategory = it; discoveryGrid.requestScrollToItem(0) },
+                                active = !playerOpen && app.preview == null && stack.isEmpty(), showPlayer = { playerOpen = true }) { slug, order ->
                                 bandOrder = order
                                 open(slug)
                             }
@@ -103,6 +108,15 @@ class Filters {
                 }
             }
             MiniPlayer(app) { playerOpen = true }
+            if (tab == "discover") DiscoveryTabs(discoveryRecords) { records ->
+                if (records != discoveryRecords) {
+                    discoveryRecords = records
+                    discoveryCategory = ""
+                    app.preview = null
+                    bandOrder = null
+                    stack.clear()
+                }
+            }
             NavBar(tab, app.stars.size) { selected ->
                 app.preview = null
                 bandOrder = null
@@ -187,14 +201,15 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
     )
 }
 
-@Composable private fun Discover(app: CatalogueActivity, active: Boolean, showPlayer: () -> Unit, open: (String, List<Band>?) -> Unit) {
-    var records by rememberSaveable { mutableStateOf(false) }
-    var category by rememberSaveable { mutableStateOf("") }
+@Composable private fun Discover(
+    app: CatalogueActivity, records: Boolean, category: String, grid: LazyGridState, selectCategory: (String) -> Unit,
+    active: Boolean, showPlayer: () -> Unit, open: (String, List<Band>?) -> Unit
+) {
     // Keep the original recommendation when starting a record updates listening history.
     var seed by rememberSaveable { mutableStateOf("") }
     val bands = app.bands
     val recent = app.history.mapNotNull { app.lookup[it] }
-    val source = if (seed.isEmpty()) recent.firstOrNull() else app.lookup[seed]
+    val source = if (category.isEmpty() || seed.isEmpty()) recent.firstOrNull() else app.lookup[seed]
     val bandRows = remember(bands) {
         val popular = bands.sortedBy { it.rank }
         val continents = JSONObject(app.assets.open("continents.json").bufferedReader().use { it.readText() })
@@ -202,7 +217,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         popular.groupBy { continents.label(it.country) }.filterKeys(String::isNotBlank).map { (name, members) ->
             Shelf(if (name == "americas") "best of the americas" else "best of $name", members)
         } + listOf(
-            Shelf("new bands", bands.filter { (it.formed.toIntOrNull() ?: 0) >= decade }),
+            Shelf("new wave", bands.filter { (it.formed.toIntOrNull() ?: 0) >= decade }),
             Shelf("pioneers", bands.filter { (it.formed.toIntOrNull() ?: Int.MAX_VALUE) <= 1995 })
         )
     }
@@ -218,7 +233,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         addAll(bandRows)
     }
     val selected = rows.firstOrNull { it.title == category && it.size > 0 }
-    fun close() { category = ""; seed = "" }
+    fun close() { selectCategory(""); seed = "" }
     BackHandler(active && selected != null) { close() }
     val bandScroll = rememberLazyListState()
     val recordScroll = rememberLazyListState()
@@ -240,16 +255,12 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                 Spacer(Modifier.width(6.dp)); T("discover", 12.sp)
             }
         }
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("bands", !records) { close(); records = false }
-            Pill("records", records) { close(); records = true }
-        }
         if (selected != null) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ close() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Ink.ink) }
                 T(selected.title, 17.sp, bold = true, lines = 2, modifier = Modifier.weight(1f))
             }
-            LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(12.dp),
+            LazyVerticalGrid(GridCells.Fixed(3), state = grid, contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(selected.size) { i -> DiscoveryCard(app, selected, i, Modifier.fillMaxWidth(), open) }
             }
@@ -260,8 +271,8 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                 items(rows.filter { it.size > 0 }, key = { it.title }) { row ->
                     SectionTitle(row.title, Modifier.padding(horizontal = 16.dp)) {
                         T("see all", 13.sp, Ink.muted, modifier = Modifier.clickable {
-                            category = row.title
                             seed = source?.slug.orEmpty()
+                            selectCategory(row.title)
                         }.padding(8.dp))
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -351,11 +362,13 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
 
 @Composable private fun Saved(app: CatalogueActivity, open: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    var order by rememberSaveable { mutableStateOf("recent") }
-    var shelves by rememberSaveable { mutableStateOf(true) }
+    var order by rememberSaveable { mutableStateOf("a-z") }
+    var shelves by rememberSaveable { mutableStateOf(false) }
+    // One position per order, so a new order starts at the top instead of following the band that was there.
+    val scroll = key(order) { rememberLazyListState() }
     val focus = LocalFocusManager.current
     val q = query.trim().lowercase()
-    // Bands ordered by their most recently saved record; records inside a band by year.
+    // The last-added sort uses each band's latest bookmark timestamp.
     val sections = app.stars.values.mapNotNull { s -> app.lookup[s.label("slug")]?.let { b -> b.records.firstOrNull { it.label("key") == s.label("key") }?.let { Triple(b, it, s.optLong("at")) } } }
         .filter { (b, r, _) -> q.isEmpty() || b.name.lowercase().contains(q) || r.label("title").lowercase().contains(q) || r.words("with").lowercase().contains(q) || r.label("year").startsWith(q) || r.label("type").lowercase() == q }
         .groupBy { it.first.slug }.values
@@ -379,7 +392,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         if (app.stars.isNotEmpty()) {
             SearchField(query, "search saved", Modifier.padding(16.dp, 12.dp, 16.dp, 8.dp), focus) { query = it }
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("recent", "a-z", "popular").forEach { o -> Pill(o, order == o) { order = o } }
+                listOf("a-z", "last added", "popular").forEach { o -> Pill(o, order == o) { order = o } }
                 Spacer(Modifier.weight(1f))
                 IconButton({ shelves = !shelves }, Modifier.size(36.dp)) {
                     Icon(if (shelves) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.ViewModule, if (shelves) "show as list" else "show as shelves", tint = Ink.ink)
@@ -389,7 +402,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
         when {
             app.stars.isEmpty() -> Empty("no saved records", "tap the bookmark to save a record offline", Icons.Outlined.BookmarkBorder)
             sections.isEmpty() -> Empty("no saved records found", "try another band or title")
-            else -> LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
+            else -> LazyColumn(state = scroll, contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
                 sections.forEach { (b, records) ->
                     if (shelves) {
                         item(key = "band:" + b.slug) {
@@ -407,7 +420,7 @@ internal fun recordShelves(records: List<Pair<Band, JSONObject>>): List<Shelf> {
                                 Row(Modifier.fillMaxWidth().clickable { focus.clearFocus(); open(b.slug) }.padding(16.dp, 14.dp, 16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     BandPhoto(b, Modifier.size(28.dp).clip(androidx.compose.foundation.shape.CircleShape))
                                     Spacer(Modifier.width(10.dp))
-                                    T(b.name.uppercase(), 12.sp, Ink.muted, bold = true)
+                                    T(b.name, 18.sp, bold = true)
                                 }
                             }
                         }

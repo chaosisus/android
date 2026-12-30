@@ -1,0 +1,5 @@
+Switch between Bands and Records from the bottom of Discovery, including on band and album pages.
+Find newer bands under New Wave.
+Saved opens in an A-Z list with larger band names in their original capitalization.
+Saved keeps your filter, sort, view, and scroll position when you come back.
+Changing the sort in Saved or opening a new Discovery grid starts at the top.

@@ -1,5 +1,6 @@
 package us.chaosis.music
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.media3.common.Player
@@ -45,6 +46,64 @@ class PlaybackTest {
         val player = app.player!!
         player.isPlaying && player.currentPosition > 0 &&
             player.mediaMetadata.title.toString() == title && player.currentMediaItem?.mediaId == app.release?.key
+    }
+
+    @Test fun savedViewKeepsControlsAndScrollAcrossNavigation() {
+        ui.runOnIdle {
+            app.stars.clear()
+            listOf("Alpha", "Beta", "Delta", "Gamma").forEachIndexed { index, slug ->
+                app.lookup.getValue(slug).records.forEach { record ->
+                    val key = record.getString("key")
+                    app.stars[key] = JSONObject().put("slug", slug).put("key", key).put("at", index.toLong())
+                }
+            }
+        }
+        val saved = ui.onNodeWithContentDescription("saved")
+        val alphaHeading = ui.onNodeWithText("Alpha")
+        val betaHeading = ui.onNodeWithText("Beta")
+        saved.performClick()
+        ui.onNodeWithContentDescription("show as shelves").assertIsDisplayed()
+        assertTrue(alphaHeading.getUnclippedBoundsInRoot().top < betaHeading.getUnclippedBoundsInRoot().top)
+
+        val filter = ui.onNode(hasSetTextAction())
+        filter.performTextInput("lp")
+        filter.performImeAction()
+        ui.onNodeWithText("last added").performClick()
+        ui.onNodeWithContentDescription("show as shelves").performClick()
+        ui.onNodeWithText("Gamma").assertIsDisplayed()
+        val savedList = ui.onNode(hasScrollToKeyAction() and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        savedList.performScrollToKey("band:Alpha")
+        val before = alphaHeading.getUnclippedBoundsInRoot().top
+
+        ui.onNodeWithContentDescription("search").performClick()
+        saved.performClick()
+        ui.onNodeWithText("lp").assertIsDisplayed()
+        ui.onNodeWithContentDescription("show as list").assertIsDisplayed()
+        assertEquals(before, alphaHeading.getUnclippedBoundsInRoot().top)
+
+        alphaHeading.performClick()
+        ui.onNodeWithText("First").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("back").performClick()
+        assertEquals(before, alphaHeading.getUnclippedBoundsInRoot().top)
+    }
+
+    @Test fun changingSavedOrderShowsTheStartOfTheList() {
+        ui.runOnIdle {
+            app.stars.clear()
+            listOf("Alpha", "Beta", "Delta", "Gamma").forEachIndexed { index, slug ->
+                val key = app.lookup.getValue(slug).records.first().getString("key")
+                app.stars[key] = JSONObject().put("slug", slug).put("key", key).put("at", index.toLong())
+            }
+        }
+        ui.onNodeWithContentDescription("saved").performClick()
+        ui.onNodeWithContentDescription("show as shelves").performClick()
+        ui.onNodeWithText("Alpha").assertIsDisplayed()
+
+        ui.onNodeWithText("last added").performClick()
+        ui.onNodeWithText("Gamma").assertIsDisplayed()
+        ui.onNodeWithText("a-z").performClick()
+        ui.onNodeWithText("Alpha").assertIsDisplayed()
     }
 
     @Test fun fullAlbumPublishesCatalogueTitleToMediaController() {
@@ -187,6 +246,64 @@ class PlaybackTest {
         ui.runOnIdle { assertEquals(app.release!!.title, app.player!!.mediaMetadata.albumTitle) }
     }
 
+    @Test fun discoveryTabsSwitchFeedsFromGridAndAlbum() {
+        val bands = ui.onNodeWithText("bands")
+        val records = ui.onNodeWithText("records")
+        bands.assertIsSelected()
+        records.performClick().assertIsSelected()
+        ui.onAllNodesWithText("see all").onFirst().performClick()
+        ui.onNodeWithContentDescription("back").assertIsDisplayed()
+        bands.performClick().assertIsSelected()
+        ui.onNodeWithContentDescription("back").assertDoesNotExist()
+
+        records.performClick()
+        ui.onAllNodesWithText("see all").onFirst().performClick()
+        ui.onNodeWithText("Third").performClick()
+        ui.onNodeWithContentDescription("play album").assertIsDisplayed()
+        records.assertIsSelected()
+        bands.performClick().assertIsSelected()
+        ui.onNodeWithContentDescription("play album").assertDoesNotExist()
+        records.performClick().assertIsSelected()
+        ui.onNodeWithContentDescription("back").assertDoesNotExist()
+    }
+
+    @Test fun seeAllOpensAtTheTopAfterSwitchingFeedsFromABand() {
+        ui.runOnIdle {
+            app.bands = (1..40).map { i ->
+                val listen = JSONObject().put("url", "https://example.invalid/$i").put("embed", JSONObject().put("type", "bandcamp"))
+                val record = JSONObject().put("title", "Record $i").put("key", "Record $i").put("type", "lp").put("year", 2002).put("listen", listen)
+                Band(JSONObject().put("slug", "band-$i").put("name", "Band $i").put("releases", org.json.JSONArray().put(record)))
+            } + alpha
+        }
+        val bands = ui.onNode(hasText("bands") and isSelectable())
+        val records = ui.onNode(hasText("records") and isSelectable())
+        fun seeAll() {
+            ui.waitUntil(5000) { ui.onAllNodesWithText("see all").fetchSemanticsNodes().isNotEmpty() }
+            ui.onAllNodesWithText("see all").onFirst().performClick()
+        }
+        fun openLastBand() {
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+            ui.onNodeWithText("Alpha").performClick()
+            ui.onNodeWithText("First").assertExists()
+        }
+
+        seeAll()
+        openLastBand()
+        ui.onNodeWithContentDescription("back").performClick()
+        ui.onNodeWithText("Alpha").assertIsDisplayed()
+
+        openLastBand()
+        records.performClick()
+        bands.performClick()
+        seeAll()
+        ui.onNodeWithText("Band 1").assertIsDisplayed()
+
+        openLastBand()
+        records.performClick()
+        seeAll()
+        ui.onNodeWithText("Record 1").assertIsDisplayed()
+    }
+
     @Test fun importQueuesDownloadsAndShowsOfflineCopiesInBothSavedLayouts() {
         val release = app.releaseFor(alpha, first, false)!!
         val rows = org.json.JSONArray("""[{"slug":"Alpha","key":"First","title":"First","at":1}]""")
@@ -197,7 +314,7 @@ class PlaybackTest {
         ui.runOnIdle { app.importBookmarks(rows) }
         ui.onNodeWithContentDescription("saved").performClick()
         ui.onNodeWithText("Downloaded").assertExists()
-        ui.onNodeWithContentDescription("show as list").performClick()
+        ui.onNodeWithContentDescription("show as shelves").performClick()
         ui.onNodeWithText("Downloaded").assertExists()
         assertEquals(requests, fixture.server.requestCount)
         ui.runOnIdle { app.star(alpha, first) }

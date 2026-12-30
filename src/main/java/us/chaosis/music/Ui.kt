@@ -3,6 +3,8 @@ package us.chaosis.music
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -124,6 +127,30 @@ fun Modifier.shimmer(): Modifier = composed {
 private fun Modifier.underline(selected: Boolean) = if (!selected) this else this.then(Modifier.drawWithUnderline())
 private fun Modifier.drawWithUnderline() = this.drawBehind {
     drawRect(Ink.ink, Offset(0f, size.height - 2.dp.toPx()), androidx.compose.ui.geometry.Size(size.width, 2.dp.toPx()))
+}
+
+@Composable fun DiscoveryTabs(records: Boolean, select: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Ink.bg)) {
+        HorizontalDivider(color = Ink.line)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(false to "bands", true to "records").forEach { (showRecords, label) ->
+                val selected = records == showRecords
+                Box(
+                    Modifier.weight(1f).heightIn(min = 48.dp)
+                        .background(if (selected) Ink.card else Ink.bg)
+                        .border(1.dp, if (selected) Ink.ink else Ink.line)
+                        .underline(selected)
+                        .selectable(selected, role = Role.Tab) { select(showRecords) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    T(label, 15.sp, if (selected) Ink.ink else Ink.muted, bold = selected)
+                }
+            }
+        }
+    }
 }
 
 @Composable fun RoundPlay(playing: Boolean, loading: Boolean, size: Dp = 56.dp, playLabel: String = "play", onClick: () -> Unit) {
